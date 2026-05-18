@@ -1,5 +1,6 @@
 <?php
 require_once '../config/config.php';
+require_once __DIR__ . '/saved_places_schema.php';
 
 function resolveSavedPlaceUserId(PDO $db, ?int $userId, ?string $email): ?int
 {
@@ -28,6 +29,55 @@ function normalizeSavedPlaceType(?string $rawType): ?string
     return null;
 }
 
+function normalizeSavedPlaceText(?string $value): ?string
+{
+    $normalized = trim((string) $value);
+    return $normalized === '' ? null : $normalized;
+}
+
+function inferSavedPlaceLocationDetails(
+    string $address,
+    ?string $city,
+    ?string $state,
+    ?string $country
+): array {
+    $parts = array_values(
+        array_filter(
+            array_map('trim', preg_split('/,/', $address) ?: []),
+            static fn(string $part): bool => $part !== ''
+        )
+    );
+
+    $resolvedCountry = normalizeSavedPlaceText($country);
+    if ($resolvedCountry === null && !empty($parts)) {
+        $lastPart = mb_strtolower($parts[count($parts) - 1], 'UTF-8');
+        if (in_array($lastPart, ['colombia', 'col'], true)) {
+            $resolvedCountry = array_pop($parts);
+        }
+    }
+    if ($resolvedCountry === null) {
+        $resolvedCountry = 'Colombia';
+    }
+
+    $resolvedDepartment = normalizeSavedPlaceText($state);
+    if ($resolvedDepartment === null && count($parts) >= 2) {
+        $resolvedDepartment = $parts[count($parts) - 1];
+    }
+
+    $resolvedCity = normalizeSavedPlaceText($city);
+    if ($resolvedCity === null) {
+        if (count($parts) >= 3) {
+            $resolvedCity = $parts[count($parts) - 2];
+        } elseif (count($parts) === 2) {
+            $resolvedCity = $parts[1];
+        } elseif (count($parts) === 1) {
+            $resolvedCity = $parts[0];
+        }
+    }
+
+    return [$resolvedCity, $resolvedDepartment, $resolvedCountry];
+}
+
 function fetchSavedPlace(PDO $db, int $placeId, int $userId): ?array
 {
     $stmt = $db->prepare(
@@ -46,6 +96,7 @@ function fetchSavedPlace(PDO $db, int $placeId, int $userId): ?array
 try {
     $database = new Database();
     $db = $database->getConnection();
+    ensureSavedPlacesSchema($db);
 
     $input = json_decode(file_get_contents('php://input'), true);
     if (!$input) {
@@ -94,9 +145,16 @@ try {
     $departamento = isset($input['state']) ? trim((string) $input['state']) : null;
     $pais = isset($input['country']) && trim((string) $input['country']) !== ''
         ? trim((string) $input['country'])
-        : 'Colombia';
+        : null;
     $codigoPostal = isset($input['postal_code']) ? trim((string) $input['postal_code']) : null;
     $nombreGuardado = isset($input['saved_name']) ? trim((string) $input['saved_name']) : '';
+
+    [$ciudad, $departamento, $pais] = inferSavedPlaceLocationDetails(
+        $direccion,
+        $ciudad,
+        $departamento,
+        $pais
+    );
 
     if ($placeType === 'home') {
         $nombreGuardado = 'Casa';

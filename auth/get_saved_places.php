@@ -1,5 +1,6 @@
 <?php
 require_once '../config/config.php';
+require_once __DIR__ . '/saved_places_schema.php';
 
 function resolveUserId(PDO $db, ?int $userId, ?string $email): ?int
 {
@@ -21,6 +22,7 @@ function resolveUserId(PDO $db, ?int $userId, ?string $email): ?int
 try {
     $database = new Database();
     $db = $database->getConnection();
+    ensureSavedPlacesSchema($db);
 
     $userId = isset($_GET['userId']) ? intval($_GET['userId']) : null;
     $email = isset($_GET['email']) ? trim((string) $_GET['email']) : null;

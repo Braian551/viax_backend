@@ -1,5 +1,6 @@
 <?php
 require_once '../config/config.php';
+require_once __DIR__ . '/saved_places_schema.php';
 
 function resolveDeleteSavedPlaceUserId(PDO $db, ?int $userId, ?string $email): ?int
 {
@@ -31,6 +32,7 @@ function normalizeDeleteSavedPlaceType(?string $rawType): ?string
 try {
     $database = new Database();
     $db = $database->getConnection();
+    ensureSavedPlacesSchema($db);
 
     $input = json_decode(file_get_contents('php://input'), true);
     if (!$input) {

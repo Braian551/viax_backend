@@ -2,6 +2,46 @@
 header('Content-Type: application/json');
 require_once '../../config/config.php';
 
+function clearTransientGoogleUserArtifacts(PDO $db, int $userId): void
+{
+    $userDevicesTable = $db->query("SELECT to_regclass('public.user_devices')")
+        ->fetchColumn();
+
+    if ($userDevicesTable) {
+        $deleteDevicesStmt = $db->prepare('DELETE FROM public.user_devices WHERE user_id = ?');
+        $deleteDevicesStmt->execute([$userId]);
+    }
+}
+
+function syncUsuariosIdSequence(PDO $db): void
+{
+    $db->exec(
+        "DO $$
+        DECLARE
+            seq_name text;
+            next_value bigint;
+        BEGIN
+            seq_name := pg_get_serial_sequence('public.usuarios', 'id');
+
+            IF seq_name IS NULL THEN
+                CREATE SEQUENCE IF NOT EXISTS public.usuarios_id_seq;
+
+                ALTER TABLE public.usuarios
+                    ALTER COLUMN id SET DEFAULT nextval('public.usuarios_id_seq');
+
+                ALTER SEQUENCE public.usuarios_id_seq OWNED BY public.usuarios.id;
+                seq_name := 'public.usuarios_id_seq';
+            END IF;
+
+            SELECT COALESCE(MAX(id), 0) + 1
+            INTO next_value
+            FROM public.usuarios;
+
+            PERFORM setval(seq_name::regclass, next_value, false);
+        END $$;"
+    );
+}
+
 try {
     $input = getJsonInput();
 
@@ -15,6 +55,7 @@ try {
     $database = new Database();
     $db = $database->getConnection();
     $db->beginTransaction();
+    $db->exec('LOCK TABLE public.usuarios IN SHARE ROW EXCLUSIVE MODE');
 
     $userStmt = $db->prepare(
         "SELECT id, email, google_id, tipo_usuario, telefono, fecha_registro
@@ -64,8 +105,14 @@ try {
         throw new Exception('La cuenta ya registró aceptación legal y no puede revertirse.');
     }
 
+    // Limpiar artefactos efímeros antes de reutilizar el ID más reciente.
+    clearTransientGoogleUserArtifacts($db, $userId);
+
     $deleteStmt = $db->prepare('DELETE FROM usuarios WHERE id = ?');
     $deleteStmt->execute([$userId]);
+
+    // Reajustar la secuencia evita que rechazos del flujo legal inflen el siguiente ID.
+    syncUsuariosIdSequence($db);
 
     $db->commit();
 

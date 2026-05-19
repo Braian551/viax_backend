@@ -14,6 +14,7 @@
  */
 
 require_once '../config/config.php';
+require_once '../utils/PhoneNormalizer.php';
 
 try {
     $input = getJsonInput();
@@ -27,7 +28,10 @@ try {
         sendJsonResponse(false, 'Se requiere user_id o email para identificar al usuario');
     }
     
-    $phone = trim($input['phone']);
+    $phone = PhoneNormalizer::normalize($input['phone']);
+    if ($phone === null) {
+        sendJsonResponse(false, 'El número de teléfono es inválido');
+    }
     
     // Validar formato de teléfono (mínimo 10 dígitos)
     $phoneClean = preg_replace('/[^0-9]/', '', $phone);

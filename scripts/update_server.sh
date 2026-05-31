@@ -3,9 +3,9 @@ set -euo pipefail
 
 # Script de actualización remota (SSH/SCP) para backend Viax.
 # Uso:
-#   ./backend/scripts/update_server.sh root@76.13.114.194
+#   ./backend/scripts/update_server.sh root@168.231.71.225
 
-HOST="${1:-root@76.13.114.194}"
+HOST="${1:-root@168.231.71.225}"
 ROOT_REMOTE="/var/www/viax"
 
 FILES=(

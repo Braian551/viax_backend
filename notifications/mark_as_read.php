@@ -32,6 +32,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../utils/ScheduledPushCampaignService.php';
 
 try {
     $database = new Database();
@@ -55,6 +56,7 @@ try {
     }
     
     $affected = 0;
+    $campaignIdsToSync = [];
     
     if ($mark_all) {
         // Marcar todas las notificaciones como leídas
@@ -69,6 +71,13 @@ try {
         $stmt->bindValue(':usuario_id', $usuario_id, PDO::PARAM_INT);
         $stmt->execute();
         $affected = $stmt->rowCount();
+        $campaignIdsToSync = ScheduledPushCampaignService::findCampaignIdsForReadSync(
+            $conn,
+            $usuario_id,
+            null,
+            null,
+            true
+        );
         
     } elseif ($notification_id) {
         // Marcar una notificación específica
@@ -84,6 +93,13 @@ try {
         $stmt->bindValue(':usuario_id', $usuario_id, PDO::PARAM_INT);
         $stmt->execute();
         $affected = $stmt->rowCount();
+        $campaignIdsToSync = ScheduledPushCampaignService::findCampaignIdsForReadSync(
+            $conn,
+            $usuario_id,
+            $notification_id,
+            null,
+            false
+        );
         
     } elseif (is_array($notification_ids) && !empty($notification_ids)) {
         // Marcar varias notificaciones
@@ -106,6 +122,13 @@ try {
         $stmt->bindValue($paramIndex, $usuario_id, PDO::PARAM_INT);
         $stmt->execute();
         $affected = $stmt->rowCount();
+        $campaignIdsToSync = ScheduledPushCampaignService::findCampaignIdsForReadSync(
+            $conn,
+            $usuario_id,
+            null,
+            $ids,
+            false
+        );
         
     } else {
         http_response_code(400);
@@ -116,6 +139,10 @@ try {
         exit;
     }
     
+    if (!empty($campaignIdsToSync)) {
+        ScheduledPushCampaignService::syncOpenMetrics($conn, $campaignIdsToSync);
+    }
+
     // Obtener nuevo conteo de no leídas
     $countQuery = "SELECT contar_notificaciones_no_leidas(:usuario_id) as count";
     $countStmt = $conn->prepare($countQuery);

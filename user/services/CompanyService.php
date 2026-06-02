@@ -258,6 +258,17 @@ class CompanyService {
         // Log para debug
         error_log("CompanyService: Buscando empresas para municipio: '$municipio' (normalizado: '$municipioNormalizado')");
 
+        $operationTableExists = $this->hasOperationMunicipalitiesTable();
+        $operationJoin = $operationTableExists
+            ? "LEFT JOIN empresa_municipios_operacion emo ON e.id = emo.empresa_id"
+            : "";
+        $operationCondition = $operationTableExists
+            ? "LOWER(emo.municipio) = LOWER(:municipio)
+                OR emo.municipio ILIKE :municipio_like
+                OR LOWER(unaccent(emo.municipio)) = LOWER(unaccent(:municipio))
+                OR"
+            : "";
+
         // Buscar por empresas_contacto.municipio O empresas_configuracion.zona_operacion
         // Usamos ILIKE para búsqueda parcial y tolerancia a tildes
         $query = "
@@ -277,10 +288,12 @@ class CompanyService {
             FROM empresas_transporte e
             LEFT JOIN empresas_contacto ec ON e.id = ec.empresa_id
             LEFT JOIN empresas_configuracion ecf ON e.id = ecf.empresa_id
+            $operationJoin
             WHERE e.estado = 'activo'
             AND e.verificada = true
             AND (
                 -- Comparación exacta case-insensitive
+                $operationCondition
                 LOWER(ec.municipio) = LOWER(:municipio)
                 -- O comparación parcial con ILIKE
                 OR ec.municipio ILIKE :municipio_like
@@ -359,6 +372,16 @@ class CompanyService {
         if (!empty($search)) {
             $searchQuery = " AND (e.nombre ILIKE :search OR e.id::text ILIKE :search) ";
         }
+
+        $operationTableExists = $this->hasOperationMunicipalitiesTable();
+        $operationJoin = $operationTableExists
+            ? "LEFT JOIN empresa_municipios_operacion emo ON e.id = emo.empresa_id"
+            : "";
+        $operationCondition = $operationTableExists
+            ? "LOWER(emo.municipio) = LOWER(:municipio)
+                OR emo.municipio ILIKE :municipio_like
+                OR"
+            : "";
         
         $query = "
             SELECT DISTINCT
@@ -373,9 +396,11 @@ class CompanyService {
             FROM empresas_transporte e
             LEFT JOIN empresas_contacto ec ON e.id = ec.empresa_id
             LEFT JOIN empresas_configuracion ecf ON e.id = ecf.empresa_id
+            $operationJoin
             WHERE e.estado = 'activo'
             AND e.verificada = true
             AND (
+                $operationCondition
                 LOWER(ec.municipio) = LOWER(:municipio)
                 OR ec.municipio ILIKE :municipio_like
                 OR LOWER(:municipio) = ANY(SELECT LOWER(unnest(ecf.zona_operacion)))
@@ -395,6 +420,29 @@ class CompanyService {
         
         $stmt->execute();
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    private function hasOperationMunicipalitiesTable() {
+        static $exists = null;
+        if ($exists !== null) {
+            return $exists;
+        }
+
+        try {
+            $stmt = $this->conn->query("
+                SELECT EXISTS (
+                    SELECT FROM information_schema.tables
+                    WHERE table_schema = 'public'
+                    AND table_name = 'empresa_municipios_operacion'
+                )
+            ");
+            $exists = (bool)$stmt->fetchColumn();
+        } catch (Throwable $e) {
+            error_log('CompanyService operation municipalities table check error: ' . $e->getMessage());
+            $exists = false;
+        }
+
+        return $exists;
     }
     
     /**

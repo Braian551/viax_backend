@@ -57,7 +57,12 @@ class EmpresaRepository {
         $this->createEmpresaContacto($empresaId, $empresaData);
         
         // Configurar zona de operación inicial basada en el municipio
-        $this->initializeZonaOperacion($empresaId, $empresaData['municipio'], $empresaData['departamento']);
+        $this->initializeZonaOperacion(
+            $empresaId,
+            $empresaData['municipio'],
+            $empresaData['departamento'],
+            $empresaData['municipios_operacion'] ?? []
+        );
         
         return $result;
     }
@@ -109,9 +114,20 @@ class EmpresaRepository {
     /**
      * Inicializar zona de operación basada en el municipio de la empresa
      */
-    private function initializeZonaOperacion($empresaId, $municipio, $departamento = null) {
+    private function initializeZonaOperacion($empresaId, $municipio, $departamento = null, array $municipiosOperacion = []) {
         try {
-            if (empty($municipio)) {
+            $lugares = $this->normalizeMunicipiosOperacion($municipiosOperacion);
+            if (!empty($municipio)) {
+                array_unshift($lugares, [
+                    'departamento' => $departamento,
+                    'municipio' => $municipio,
+                    'es_principal' => true,
+                ]);
+            }
+
+            $lugares = $this->dedupeMunicipiosOperacion($lugares);
+
+            if (empty($lugares)) {
                 return;
             }
             
@@ -125,11 +141,11 @@ class EmpresaRepository {
                 return; // Tabla no existe
             }
             
-            // Construir array de zona de operación
-            $zonas = [trim($municipio)];
-            if (!empty($departamento)) {
-                $zonas[] = trim($departamento);
-            }
+            // Mantener zona_operacion como compatibilidad mientras la tabla
+            // normalizada se convierte en la fuente principal.
+            $zonas = array_values(array_unique(array_map(function($item) {
+                return $item['municipio'];
+            }, $lugares)));
             
             // Formatear para PostgreSQL array
             $zonaPostgres = '{' . implode(',', array_map(function($m) {
@@ -157,10 +173,116 @@ class EmpresaRepository {
                 $insert->execute([$empresaId, $zonaPostgres]);
             }
             
+            $this->replaceMunicipiosOperacion($empresaId, $lugares);
+
             error_log("Zona de operación inicializada para empresa $empresaId: " . implode(', ', $zonas));
             
         } catch (Exception $e) {
             error_log("Error inicializando zona de operación: " . $e->getMessage());
+        }
+    }
+
+    private function normalizeMunicipiosOperacion($value) {
+        if (is_string($value)) {
+            $decoded = json_decode($value, true);
+            if (json_last_error() === JSON_ERROR_NONE) {
+                $value = $decoded;
+            } else {
+                $value = array_filter(array_map('trim', explode(',', $value)));
+            }
+        }
+
+        if (!is_array($value)) {
+            return [];
+        }
+
+        $lugares = [];
+        foreach ($value as $item) {
+            if (is_array($item)) {
+                $municipio = trim((string)($item['municipio'] ?? $item['city'] ?? $item['name'] ?? ''));
+                $departamento = trim((string)($item['departamento'] ?? $item['department'] ?? ''));
+                $esPrincipal = !empty($item['es_principal']);
+            } else {
+                $municipio = trim((string)$item);
+                $departamento = '';
+                $esPrincipal = false;
+            }
+
+            if ($municipio === '') {
+                continue;
+            }
+
+            $lugares[] = [
+                'departamento' => $departamento !== '' ? $departamento : 'Sin departamento',
+                'municipio' => $municipio,
+                'es_principal' => $esPrincipal,
+            ];
+        }
+
+        return $lugares;
+    }
+
+    private function dedupeMunicipiosOperacion(array $lugares) {
+        $resultado = [];
+        foreach ($lugares as $item) {
+            $departamento = trim((string)($item['departamento'] ?? 'Sin departamento'));
+            $municipio = trim((string)($item['municipio'] ?? ''));
+            if ($municipio === '') {
+                continue;
+            }
+
+            $key = strtolower($departamento . '|' . $municipio);
+            if (!isset($resultado[$key])) {
+                $resultado[$key] = [
+                    'departamento' => $departamento !== '' ? $departamento : 'Sin departamento',
+                    'municipio' => $municipio,
+                    'es_principal' => !empty($item['es_principal']),
+                ];
+            } elseif (!empty($item['es_principal'])) {
+                $resultado[$key]['es_principal'] = true;
+            }
+        }
+
+        return array_values($resultado);
+    }
+
+    private function replaceMunicipiosOperacion($empresaId, array $lugares) {
+        try {
+            $checkTable = $this->db->query("SELECT EXISTS (
+                SELECT FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'empresa_municipios_operacion'
+            )");
+
+            if (!$checkTable->fetchColumn()) {
+                return;
+            }
+
+            $this->db->prepare("DELETE FROM empresa_municipios_operacion WHERE empresa_id = ?")
+                ->execute([$empresaId]);
+
+            if (empty($lugares)) {
+                return;
+            }
+
+            $insert = $this->db->prepare("
+                INSERT INTO empresa_municipios_operacion
+                    (empresa_id, departamento, municipio, es_principal, creado_en, actualizado_en)
+                VALUES (?, ?, ?, ?, NOW(), NOW())
+                ON CONFLICT (empresa_id, departamento, municipio) DO UPDATE SET
+                    es_principal = EXCLUDED.es_principal,
+                    actualizado_en = NOW()
+            ");
+
+            foreach ($lugares as $lugar) {
+                $insert->execute([
+                    $empresaId,
+                    $lugar['departamento'],
+                    $lugar['municipio'],
+                    !empty($lugar['es_principal']) ? 't' : 'f',
+                ]);
+            }
+        } catch (Exception $e) {
+            error_log("Error actualizando municipios de operacion: " . $e->getMessage());
         }
     }
     
@@ -411,6 +533,7 @@ class EmpresaRepository {
                 'notificaciones_email' => true,
                 'notificaciones_push' => true,
                 'has_transfer_account' => false,
+                'municipios_operacion' => $this->getMunicipiosOperacion($empresaId),
                 'banco_codigo' => null,
                 'banco_nombre' => null,
                 'tipo_cuenta' => null,
@@ -429,10 +552,13 @@ class EmpresaRepository {
             && !empty($result['tipo_cuenta'])
             && !empty($numeroCuentaPlano);
         
+        $municipiosOperacion = $this->getMunicipiosOperacion($empresaId);
+
         return [
             'notificaciones_email' => $result['notificaciones_email'] === true || $result['notificaciones_email'] === 't',
             'notificaciones_push' => $result['notificaciones_push'] === true || $result['notificaciones_push'] === 't',
             'has_transfer_account' => $hasTransferAccount,
+            'municipios_operacion' => $municipiosOperacion,
             'banco_codigo' => $result['banco_codigo'] ?? null,
             'banco_nombre' => $result['banco_nombre'] ?? null,
             'tipo_cuenta' => $result['tipo_cuenta'] ?? null,
@@ -444,11 +570,53 @@ class EmpresaRepository {
         ];
     }
 
+    private function getMunicipiosOperacion($empresaId) {
+        try {
+            $checkTable = $this->db->query("SELECT EXISTS (
+                SELECT FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'empresa_municipios_operacion'
+            )");
+
+            if (!$checkTable->fetchColumn()) {
+                return [];
+            }
+
+            $stmt = $this->db->prepare("
+                SELECT departamento, municipio, es_principal
+                FROM empresa_municipios_operacion
+                WHERE empresa_id = ?
+                ORDER BY es_principal DESC, departamento ASC, municipio ASC
+            ");
+            $stmt->execute([$empresaId]);
+            $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+            return array_map(function($row) {
+                return [
+                    'departamento' => $row['departamento'] ?? '',
+                    'municipio' => $row['municipio'] ?? '',
+                    'es_principal' => $row['es_principal'] === true || $row['es_principal'] === 't',
+                ];
+            }, $rows ?: []);
+        } catch (Exception $e) {
+            error_log("Error consultando municipios de operacion: " . $e->getMessage());
+            return [];
+        }
+    }
+
     /**
      * Update company configuration settings
      */
     public function updateCompanySettings($empresaId, $data) {
         require_once __DIR__ . '/../../utils/SensitiveDataCrypto.php';
+
+        if (array_key_exists('municipios_operacion', $data)) {
+            $this->initializeZonaOperacion(
+                $empresaId,
+                $data['municipio'] ?? null,
+                $data['departamento'] ?? null,
+                $this->normalizeMunicipiosOperacion($data['municipios_operacion'])
+            );
+        }
 
         // First ensure record exists
         $check = $this->db->prepare("SELECT id FROM empresas_configuracion WHERE empresa_id = ?");

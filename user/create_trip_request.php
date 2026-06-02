@@ -49,7 +49,7 @@ function cacheRideRequest(int $solicitudId, array $data): void
         'solicitud_id' => $solicitudId,
         'usuario_id' => (int) $data['usuario_id'],
         'tipo_servicio' => (string) $data['tipo_servicio'],
-        'tipo_vehiculo' => (string) ($data['tipo_vehiculo'] ?? 'moto'),
+        'tipo_vehiculo' => normalizeTripVehicleType((string)($data['tipo_vehiculo'] ?? 'moto')),
         'latitud_origen' => (float) $data['latitud_origen'],
         'longitud_origen' => (float) $data['longitud_origen'],
         'latitud_destino' => (float) $data['latitud_destino'],
@@ -68,6 +68,32 @@ function recentPlaceNameFromAddress(string $address): string
         return $parts[0];
     }
     return $address !== '' ? $address : 'Ubicación';
+}
+
+/**
+ * Normaliza aliases legacy de vehiculos al catalogo canonico esperado por BD y pricing.
+ */
+function normalizeTripVehicleType(?string $rawVehicleType): string
+{
+    $normalized = strtolower(trim((string)$rawVehicleType));
+
+    $aliases = [
+        '' => 'moto',
+        'moto' => 'moto',
+        'moto_standard' => 'moto',
+        'mototaxi' => 'mototaxi',
+        'moto_taxi' => 'mototaxi',
+        'moto taxi' => 'mototaxi',
+        'motocarro' => 'mototaxi',
+        'auto' => 'auto',
+        'carro' => 'auto',
+        'automovil' => 'auto',
+        'carro_carga' => 'auto',
+        'sedan' => 'auto',
+        'taxi' => 'taxi',
+    ];
+
+    return $aliases[$normalized] ?? 'moto';
 }
 
 /**
@@ -263,7 +289,7 @@ try {
         (int)$usuarioId,
         $distanciaKm,
         $duracionMin,
-        (string)($data['tipo_vehiculo'] ?? 'moto'),
+        normalizeTripVehicleType((string)($data['tipo_vehiculo'] ?? 'moto')),
         $latOrigen,
         $lngOrigen
     );
@@ -405,7 +431,7 @@ try {
     
     // Crear solicitud con columnas base + columnas upfront (si existen).
     $metodoPago = 'efectivo'; // Solo efectivo soportado
-    $tipoVehiculo = $data['tipo_vehiculo'] ?? 'moto'; // Por defecto moto
+    $tipoVehiculo = normalizeTripVehicleType($data['tipo_vehiculo'] ?? 'moto');
     $empresaId = isset($data['empresa_id']) && $data['empresa_id'] !== null ? intval($data['empresa_id']) : null;
 
     $insertColumns = [
@@ -600,12 +626,7 @@ try {
 
     try {
     if (isset($data['tipo_vehiculo'])) {
-        $vehiculoTipoMap = [
-            'moto' => 'moto',
-            'auto' => 'auto',
-            'mototaxi' => 'mototaxi'
-        ];
-        $vehiculoTipo = $vehiculoTipoMap[$data['tipo_vehiculo']] ?? 'moto';
+        $vehiculoTipo = normalizeTripVehicleType((string)$data['tipo_vehiculo']);
 
         $matchingStart = microtime(true);
         $zoneCacheUsed = false;

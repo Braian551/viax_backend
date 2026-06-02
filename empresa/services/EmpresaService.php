@@ -499,6 +499,7 @@ class EmpresaService {
             'direccion' => $input['direccion'] ?? null,
             'municipio' => $input['municipio'] ?? null,
             'departamento' => $input['departamento'] ?? null,
+            'municipios_operacion' => $input['municipios_operacion'] ?? [],
             'representante_nombre' => $representanteNombreCompleto,
             'representante_telefono' => $input['representante_telefono'] ?? null,
             'representante_email' => $input['representante_email'] ?? null,

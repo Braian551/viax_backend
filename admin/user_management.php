@@ -5,6 +5,7 @@
  */
 
 require_once '../config/config.php';
+require_once __DIR__ . '/../utils/Mailer.php';
 
 $viaxOrigin = trim((string)($_SERVER['HTTP_ORIGIN'] ?? ''));
 $viaxAllowedOrigins = ['https://viaxcol.online', 'https://www.viaxcol.online'];
@@ -185,7 +186,9 @@ function handleUpdateUser($db, $input) {
         }
 
         $stmtCurrentUser = $db->prepare(
-            "SELECT id, tipo_usuario, empresa_id, es_activo FROM usuarios WHERE id = ? LIMIT 1"
+            "SELECT id, nombre, apellido, email, tipo_usuario, empresa_id, es_activo
+             FROM usuarios
+             WHERE id = ? LIMIT 1"
         );
         $stmtCurrentUser->execute([$input['user_id']]);
         $currentUser = $stmtCurrentUser->fetch(PDO::FETCH_ASSOC);
@@ -209,6 +212,8 @@ function handleUpdateUser($db, $input) {
         $targetRole = array_key_exists('tipo_usuario', $input)
             ? strtolower(trim((string)$input['tipo_usuario']))
             : $currentRole;
+        $roleDowngradedFromConductor = $currentRole === 'conductor' && $targetRole !== 'conductor';
+        $confirmRoleDowngrade = parseBooleanFlag($input['confirm_role_downgrade'] ?? false);
         $empresaIdProvided = array_key_exists('empresa_id', $input);
         $targetEmpresaId = $empresaIdProvided
             ? intval($input['empresa_id'] ?? 0)
@@ -243,6 +248,14 @@ function handleUpdateUser($db, $input) {
             sendJsonResponse(
                 false,
                 'Debes confirmar la generacion de datos de prueba antes de forzar este usuario como conductor.'
+            );
+            return;
+        }
+
+        if ($roleDowngradedFromConductor && !$confirmRoleDowngrade) {
+            sendJsonResponse(
+                false,
+                'Debes confirmar la degradacion de rol antes de convertir este conductor en cliente u otro rol.'
             );
             return;
         }
@@ -288,33 +301,61 @@ function handleUpdateUser($db, $input) {
         }
 
         $params[] = $input['user_id'];
-        
+
         $query = "UPDATE usuarios SET " . implode(', ', $updates) . ", fecha_actualizacion = CURRENT_TIMESTAMP WHERE id = ?";
         error_log("handleUpdateUser - Query: $query");
         error_log("handleUpdateUser - Params: " . json_encode($params));
-        
-        $stmt = $db->prepare($query);
-        $result = $stmt->execute($params);
-        
-        error_log("handleUpdateUser - Resultado de la actualizacion: " . ($result ? 'exito' : 'fallo'));
 
-        if ($result && $targetRole === 'conductor' && ($roleChangedToConductor || $forceSeedConductorData)) {
-            seedForcedConductorTestData($db, (int)$input['user_id']);
-            error_log("handleUpdateUser - Datos de prueba del conductor garantizados para user_id " . $input['user_id']);
+        $db->beginTransaction();
+
+        try {
+            $stmt = $db->prepare($query);
+            $result = $stmt->execute($params);
+
+            error_log("handleUpdateUser - Resultado de la actualizacion: " . ($result ? 'exito' : 'fallo'));
+
+            if ($result && $targetRole === 'conductor' && ($roleChangedToConductor || $forceSeedConductorData)) {
+                seedForcedConductorTestData($db, (int)$input['user_id']);
+                error_log("handleUpdateUser - Datos de prueba del conductor garantizados para user_id " . $input['user_id']);
+            }
+
+            if ($result && $roleDowngradedFromConductor) {
+                cleanupDriverRoleData($db, (int)$input['user_id']);
+                error_log("handleUpdateUser - Datos de conductor eliminados para user_id " . $input['user_id']);
+            }
+
+            $logQuery = "INSERT INTO logs_auditoria (usuario_id, accion, entidad, entidad_id, descripcion) 
+                         VALUES (?, 'actualizar_usuario', 'usuarios', ?, ?)";
+            $logStmt = $db->prepare($logQuery);
+            $auditDescription = 'Administrador actualizo datos del usuario';
+            if ($targetRole === 'conductor' && ($roleChangedToConductor || $forceSeedConductorData)) {
+                $auditDescription = 'Administrador actualizo datos del usuario y completo datos de prueba para conductor';
+            }
+            if ($roleDowngradedFromConductor) {
+                $auditDescription = 'Administrador degrado el rol de conductor y limpio los datos operativos del conductor';
+            }
+            $logStmt->execute([
+                $input['admin_id'],
+                $input['user_id'],
+                $auditDescription
+            ]);
+
+            $db->commit();
+        } catch (Throwable $transactionError) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            throw $transactionError;
         }
 
-        $logQuery = "INSERT INTO logs_auditoria (usuario_id, accion, entidad, entidad_id, descripcion) 
-                     VALUES (?, 'actualizar_usuario', 'usuarios', ?, ?)";
-        $logStmt = $db->prepare($logQuery);
-        $auditDescription = 'Administrador actualizo datos del usuario';
-        if ($targetRole === 'conductor' && ($roleChangedToConductor || $forceSeedConductorData)) {
-            $auditDescription = 'Administrador actualizo datos del usuario y completo datos de prueba para conductor';
+        if ($roleDowngradedFromConductor) {
+            notifyAdministrativeRoleChange(
+                $currentUser['email'] ?? '',
+                buildFullName($currentUser),
+                $currentRole,
+                $targetRole
+            );
         }
-        $logStmt->execute([
-            $input['admin_id'],
-            $input['user_id'],
-            $auditDescription
-        ]);
 
         error_log("handleUpdateUser - Usuario actualizado exitosamente");
         sendJsonResponse(true, 'Usuario actualizado exitosamente');
@@ -323,6 +364,104 @@ function handleUpdateUser($db, $input) {
         error_log("handleUpdateUser - Stack: " . $e->getTraceAsString());
         sendJsonResponse(false, 'Error al actualizar usuario: ' . $e->getMessage());
     }
+}
+
+function parseBooleanFlag($value) {
+    if (is_bool($value)) {
+        return $value;
+    }
+
+    if (is_int($value)) {
+        return $value === 1;
+    }
+
+    if (is_string($value)) {
+        return in_array(strtolower(trim($value)), ['1', 'true', 'si', 'yes'], true);
+    }
+
+    return false;
+}
+
+function cleanupDriverRoleData($db, $userId) {
+    // Limpiar tablas operativas del conductor sin tocar pagos, viajes ni facturas históricas.
+    deleteRowsIfTableExists($db, 'documentos_verificacion', 'conductor_id', $userId);
+    deleteRowsIfTableExists($db, 'documentos_conductor_historial', 'conductor_id', $userId);
+    deleteRowsIfTableExists($db, 'solicitudes_vinculacion_conductor', 'conductor_id', $userId);
+    deleteRowsIfTableExists($db, 'drivers_live_location', 'conductor_id', $userId);
+    deleteRowsIfTableExists($db, 'empresa_vehiculo_notificaciones', 'conductor_id', $userId);
+    deleteRowsIfTableExists($db, 'conductores_favoritos', 'conductor_id', $userId);
+    deleteRowsIfTableExists($db, 'historial_confianza', 'conductor_id', $userId);
+    deleteRowsIfTableExists($db, 'detalles_conductor', 'usuario_id', $userId);
+}
+
+function deleteRowsIfTableExists($db, $tableName, $columnName, $userId) {
+    if (!tableExists($db, $tableName)) {
+        error_log("cleanupDriverRoleData - Tabla no encontrada: {$tableName}");
+        return;
+    }
+
+    $query = sprintf('DELETE FROM %s WHERE %s = ?', $tableName, $columnName);
+    $stmt = $db->prepare($query);
+    $stmt->execute([$userId]);
+}
+
+function tableExists($db, $tableName) {
+    static $cache = [];
+
+    if (array_key_exists($tableName, $cache)) {
+        return $cache[$tableName];
+    }
+
+    $stmt = $db->prepare(
+        "SELECT 1
+         FROM information_schema.tables
+         WHERE table_schema = CURRENT_SCHEMA()
+           AND table_name = ?
+         LIMIT 1"
+    );
+    $stmt->execute([$tableName]);
+    $cache[$tableName] = (bool)$stmt->fetchColumn();
+
+    return $cache[$tableName];
+}
+
+function notifyAdministrativeRoleChange($email, $userName, $previousRole, $newRole) {
+    $safeEmail = trim((string)$email);
+    if ($safeEmail === '') {
+        error_log('notifyAdministrativeRoleChange - Usuario sin email, se omite aviso');
+        return;
+    }
+
+    $safeName = trim((string)$userName) !== '' ? trim((string)$userName) : 'Usuario';
+    $subject = 'Actualizacion administrativa de tu rol en Viax';
+    $message = sprintf(
+        "Tu rol en Viax fue actualizado por el equipo administrativo de %s a %s. " .
+        "Se eliminaron tus datos operativos de conductor, como vehículo, documentos, licencia, rating y datos bancarios asociados al perfil de conductor. " .
+        "Tus pagos, facturas y viajes permanecen en el historial.",
+        formatRoleLabel($previousRole),
+        formatRoleLabel($newRole)
+    );
+
+    try {
+        Mailer::sendEmail($safeEmail, $safeName, $subject, $message);
+    } catch (Throwable $mailError) {
+        error_log('notifyAdministrativeRoleChange - Error enviando correo: ' . $mailError->getMessage());
+    }
+}
+
+function buildFullName($user) {
+    return trim(((string)($user['nombre'] ?? '')) . ' ' . ((string)($user['apellido'] ?? '')));
+}
+
+function formatRoleLabel($role) {
+    return match (strtolower(trim((string)$role))) {
+        'cliente' => 'cliente',
+        'conductor' => 'conductor',
+        'empresa' => 'empresa',
+        'administrador' => 'administrador',
+        'soporte_tecnico' => 'soporte técnico',
+        default => strtolower(trim((string)$role)),
+    };
 }
 
 function conductorDetailsExist($db, $userId) {

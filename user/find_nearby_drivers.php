@@ -112,12 +112,14 @@ function enrichDriversByIds(PDO $db, array $redisCandidates, string $vehiculoTip
             dc.longitud_actual
         FROM usuarios u
         INNER JOIN detalles_conductor dc ON u.id = dc.usuario_id
+        LEFT JOIN drivers_live_location dll ON dll.conductor_id = u.id
         WHERE u.id IN ({$placeholders})
           AND u.tipo_usuario = 'conductor'
           AND u.es_activo = 1
           AND dc.disponible = 1
           AND dc.estado_verificacion = 'aprobado'
           AND dc.vehiculo_tipo = ?
+          AND " . DriverGeoService::freshDriverWhereSql('dc', 'dll') . "
     ";
 
     $params = $ids;
@@ -222,6 +224,7 @@ function findNearbyFromDb(PDO $db, float $lat, float $lng, string $vehiculoTipoB
             )) AS distancia_km
         FROM usuarios u
         INNER JOIN detalles_conductor dc ON u.id = dc.usuario_id
+        LEFT JOIN drivers_live_location dll ON dll.conductor_id = u.id
         WHERE u.tipo_usuario = 'conductor'
           AND u.es_activo = 1
           AND dc.disponible = 1
@@ -229,6 +232,7 @@ function findNearbyFromDb(PDO $db, float $lat, float $lng, string $vehiculoTipoB
           AND dc.vehiculo_tipo = ?
           AND dc.latitud_actual IS NOT NULL
           AND dc.longitud_actual IS NOT NULL
+          AND " . DriverGeoService::freshDriverWhereSql('dc', 'dll') . "
           AND (6371 * acos(
                 cos(radians(?)) * cos(radians(dc.latitud_actual)) *
                 cos(radians(dc.longitud_actual) - radians(?)) +
@@ -295,6 +299,7 @@ try {
 
     $database = new Database();
     $db = $database->getConnection();
+    DriverGeoService::cleanupStaleAvailableDrivers($db);
 
     // Camino rápido por Redis.
     $redisCandidates = findNearbyFromRedis($latitud, $longitud, $radioKm, 50);

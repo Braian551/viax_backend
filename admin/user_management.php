@@ -6,6 +6,7 @@
 
 require_once '../config/config.php';
 require_once __DIR__ . '/../utils/Mailer.php';
+require_once __DIR__ . '/../services/RealtimeEventPublisher.php';
 
 $viaxOrigin = trim((string)($_SERVER['HTTP_ORIGIN'] ?? ''));
 $viaxAllowedOrigins = ['https://viaxcol.online', 'https://www.viaxcol.online'];
@@ -212,6 +213,7 @@ function handleUpdateUser($db, $input) {
         $targetRole = array_key_exists('tipo_usuario', $input)
             ? strtolower(trim((string)$input['tipo_usuario']))
             : $currentRole;
+        $roleChanged = $currentRole !== $targetRole;
         $roleDowngradedFromConductor = $currentRole === 'conductor' && $targetRole !== 'conductor';
         $confirmRoleDowngrade = parseBooleanFlag($input['confirm_role_downgrade'] ?? false);
         $empresaIdProvided = array_key_exists('empresa_id', $input);
@@ -348,6 +350,18 @@ function handleUpdateUser($db, $input) {
             throw $transactionError;
         }
 
+        if ($roleChanged) {
+            publishUserRoleChangedEvent(
+                (int)$input['user_id'],
+                $currentRole,
+                $targetRole,
+                in_array($targetRole, ['conductor', 'empresa'], true) && $targetEmpresaId > 0
+                    ? $targetEmpresaId
+                    : null,
+                $roleDowngradedFromConductor
+            );
+        }
+
         if ($roleDowngradedFromConductor) {
             notifyAdministrativeRoleChange(
                 $currentUser['email'] ?? '',
@@ -380,6 +394,23 @@ function parseBooleanFlag($value) {
     }
 
     return false;
+}
+
+function publishUserRoleChangedEvent($userId, $previousRole, $newRole, $empresaId, $driverDataCleared) {
+    try {
+        RealtimeEventPublisher::toUser((int)$userId, 'user.role_changed', [
+            'user_id' => (int)$userId,
+            'previous_role' => strtolower(trim((string)$previousRole)),
+            'new_role' => strtolower(trim((string)$newRole)),
+            'tipo_usuario' => strtolower(trim((string)$newRole)),
+            'empresa_id' => $empresaId,
+            'driver_data_cleared' => (bool)$driverDataCleared,
+            'requires_profile_refresh' => true,
+            'changed_at' => gmdate('c'),
+        ]);
+    } catch (Throwable $realtimeError) {
+        error_log('publishUserRoleChangedEvent - Error publicando realtime: ' . $realtimeError->getMessage());
+    }
 }
 
 function cleanupDriverRoleData($db, $userId) {

@@ -62,6 +62,7 @@ class CompanyService {
      */
     public function getCompaniesByMunicipality($municipio, $latitud, $longitud, $distanciaKm, $duracionMinutos, $radioKm = 10, $search = '') {
         error_log('[CompanySearch] municipality_detected=' . $municipio);
+        DriverGeoService::cleanupStaleAvailableDrivers($this->conn);
         $empresas = $this->findOperatingCompanies($municipio, $search);
 
         // Fallback por proximidad de conductores con radios escalonados.
@@ -140,6 +141,7 @@ class CompanyService {
                 LEFT JOIN empresas_configuracion ecf ON e.id = ecf.empresa_id
                 INNER JOIN usuarios u ON u.empresa_id = e.id
                 INNER JOIN detalles_conductor dc ON dc.usuario_id = u.id
+                LEFT JOIN drivers_live_location dll ON dll.conductor_id = u.id
                 WHERE e.estado = 'activo'
                   AND e.verificada = true
                   AND u.tipo_usuario = 'conductor'
@@ -148,6 +150,7 @@ class CompanyService {
                   AND dc.estado_verificacion = 'aprobado'
                   AND dc.latitud_actual IS NOT NULL
                   AND dc.longitud_actual IS NOT NULL
+                  AND " . DriverGeoService::freshDriverWhereSql('dc', 'dll') . "
                   $searchQuery
                 GROUP BY e.id, e.nombre, e.logo_url, e.verificada, ec.municipio, ecf.zona_operacion
                 HAVING MIN(
@@ -206,6 +209,7 @@ class CompanyService {
                     LEFT JOIN empresas_configuracion ecf ON e.id = ecf.empresa_id
                     INNER JOIN usuarios u ON u.empresa_id = e.id
                     INNER JOIN detalles_conductor dc ON dc.usuario_id = u.id
+                    LEFT JOIN drivers_live_location dll ON dll.conductor_id = u.id
                     WHERE e.estado = 'activo'
                       AND e.verificada = true
                       AND u.tipo_usuario = 'conductor'
@@ -214,6 +218,7 @@ class CompanyService {
                       AND dc.estado_verificacion = 'aprobado'
                       AND dc.latitud_actual IS NOT NULL
                       AND dc.longitud_actual IS NOT NULL
+                      AND " . DriverGeoService::freshDriverWhereSql('dc', 'dll') . "
                       $searchQuery
                     GROUP BY e.id, e.nombre, e.logo_url, e.verificada, ec.municipio, ecf.zona_operacion
                     HAVING MIN(
@@ -265,7 +270,7 @@ class CompanyService {
         $operationCondition = $operationTableExists
             ? "LOWER(emo.municipio) = LOWER(:municipio)
                 OR emo.municipio ILIKE :municipio_like
-                OR LOWER(unaccent(emo.municipio)) = LOWER(unaccent(:municipio))
+                OR " . $this->canonicalMunicipioSql('emo.municipio') . " = " . $this->canonicalMunicipioSql(':municipio') . "
                 OR"
             : "";
 
@@ -298,14 +303,17 @@ class CompanyService {
                 -- O comparación parcial con ILIKE
                 OR ec.municipio ILIKE :municipio_like
                 -- O normalizado sin tildes
-                OR LOWER(unaccent(ec.municipio)) = LOWER(unaccent(:municipio))
+                OR " . $this->canonicalMunicipioSql('ec.municipio') . " = " . $this->canonicalMunicipioSql(':municipio') . "
                 -- O el municipio está en la zona de operación
-                OR LOWER(:municipio) = ANY(SELECT LOWER(unnest(ecf.zona_operacion)))
+                OR EXISTS (
+                    SELECT 1 FROM unnest(ecf.zona_operacion) AS zona
+                    WHERE " . $this->canonicalMunicipioSql('zona') . " = " . $this->canonicalMunicipioSql(':municipio') . "
+                )
                 -- O búsqueda parcial en zona de operación
                 OR EXISTS (
                     SELECT 1 FROM unnest(ecf.zona_operacion) AS zona 
                     WHERE LOWER(zona) LIKE LOWER(:municipio_partial)
-                    OR LOWER(unaccent(zona)) LIKE LOWER(unaccent(:municipio_partial))
+                    OR " . $this->canonicalMunicipioSql('zona') . " LIKE " . $this->canonicalMunicipioSql(':municipio_partial') . "
                 )
             )
             $searchQuery
@@ -380,6 +388,7 @@ class CompanyService {
         $operationCondition = $operationTableExists
             ? "LOWER(emo.municipio) = LOWER(:municipio)
                 OR emo.municipio ILIKE :municipio_like
+                OR " . $this->canonicalMunicipioSql('emo.municipio') . " = " . $this->canonicalMunicipioSql(':municipio') . "
                 OR"
             : "";
         
@@ -403,7 +412,11 @@ class CompanyService {
                 $operationCondition
                 LOWER(ec.municipio) = LOWER(:municipio)
                 OR ec.municipio ILIKE :municipio_like
-                OR LOWER(:municipio) = ANY(SELECT LOWER(unnest(ecf.zona_operacion)))
+                OR " . $this->canonicalMunicipioSql('ec.municipio') . " = " . $this->canonicalMunicipioSql(':municipio') . "
+                OR EXISTS (
+                    SELECT 1 FROM unnest(ecf.zona_operacion) AS zona
+                    WHERE " . $this->canonicalMunicipioSql('zona') . " = " . $this->canonicalMunicipioSql(':municipio') . "
+                )
             )
             $searchQuery
         ";
@@ -453,9 +466,21 @@ class CompanyService {
         $tildes = ['á'=>'a', 'é'=>'e', 'í'=>'i', 'ó'=>'o', 'ú'=>'u', 
                    'Á'=>'A', 'É'=>'E', 'Í'=>'I', 'Ó'=>'O', 'Ú'=>'U',
                    'ñ'=>'n', 'Ñ'=>'N'];
-        $normalizado = strtr($municipio, $tildes);
-        $normalizado = trim($normalizado);
-        return $normalizado;
+        $normalizado = mb_strtolower(trim((string)$municipio), 'UTF-8');
+        $normalizado = strtr($normalizado, [
+            'á' => 'a',
+            'é' => 'e',
+            'í' => 'i',
+            'ó' => 'o',
+            'ú' => 'u',
+            'ü' => 'u',
+            'ñ' => 'n',
+        ]);
+        return preg_replace('/[^a-z0-9]/', '', $normalizado);
+    }
+
+    private function canonicalMunicipioSql($expression) {
+        return "regexp_replace(translate(lower(coalesce($expression, '')), 'áéíóúüñÁÉÍÓÚÜÑ', 'aeiouunaeiouun'), '[^a-z0-9]', '', 'g')";
     }
     
     /**
@@ -532,6 +557,7 @@ class CompanyService {
                 ) as conductor_mas_cercano_km
             FROM usuarios u
             INNER JOIN detalles_conductor dc ON u.id = dc.usuario_id
+            LEFT JOIN drivers_live_location dll ON dll.conductor_id = u.id
             WHERE u.tipo_usuario = 'conductor'
             AND u.es_activo = 1
             AND u.empresa_id IN ($placeholders)
@@ -539,6 +565,7 @@ class CompanyService {
             AND dc.estado_verificacion = 'aprobado'
             AND dc.latitud_actual IS NOT NULL
             AND dc.longitud_actual IS NOT NULL
+            AND " . DriverGeoService::freshDriverWhereSql('dc', 'dll') . "
             AND (6371 * acos(
                 cos(radians(?)) * cos(radians(dc.latitud_actual)) *
                 cos(radians(dc.longitud_actual) - radians(?)) +

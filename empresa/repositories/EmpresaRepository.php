@@ -200,7 +200,9 @@ class EmpresaRepository {
         foreach ($value as $item) {
             if (is_array($item)) {
                 $municipio = trim((string)($item['municipio'] ?? $item['city'] ?? $item['name'] ?? ''));
-                $departamento = trim((string)($item['departamento'] ?? $item['department'] ?? ''));
+                $departamento = $this->normalizeDepartamentoOperacion(
+                    trim((string)($item['departamento'] ?? $item['department'] ?? ''))
+                );
                 $esPrincipal = !empty($item['es_principal']);
             } else {
                 $municipio = trim((string)$item);
@@ -213,7 +215,7 @@ class EmpresaRepository {
             }
 
             $lugares[] = [
-                'departamento' => $departamento !== '' ? $departamento : 'Sin departamento',
+                'departamento' => $departamento,
                 'municipio' => $municipio,
                 'es_principal' => $esPrincipal,
             ];
@@ -225,25 +227,100 @@ class EmpresaRepository {
     private function dedupeMunicipiosOperacion(array $lugares) {
         $resultado = [];
         foreach ($lugares as $item) {
-            $departamento = trim((string)($item['departamento'] ?? 'Sin departamento'));
+            $departamento = $this->normalizeDepartamentoOperacion(
+                trim((string)($item['departamento'] ?? ''))
+            );
             $municipio = trim((string)($item['municipio'] ?? ''));
             if ($municipio === '') {
                 continue;
             }
 
-            $key = strtolower($departamento . '|' . $municipio);
+            $municipioKey = $this->canonicalizeLocationValue($municipio);
+            $blankKey = '|' . $municipioKey;
+
+            if ($departamento === '') {
+                $existingDepartmentKey = $this->findMunicipioOperacionKey($resultado, $municipioKey, false);
+                if ($existingDepartmentKey !== null) {
+                    if (!empty($item['es_principal'])) {
+                        $resultado[$existingDepartmentKey]['es_principal'] = true;
+                    }
+                    continue;
+                }
+            } else {
+                if (isset($resultado[$blankKey])) {
+                    if (!empty($resultado[$blankKey]['es_principal'])) {
+                        $item['es_principal'] = true;
+                    }
+                    unset($resultado[$blankKey]);
+                }
+            }
+
+            $key = $this->canonicalizeLocationValue($departamento) . '|' . $municipioKey;
             if (!isset($resultado[$key])) {
                 $resultado[$key] = [
-                    'departamento' => $departamento !== '' ? $departamento : 'Sin departamento',
+                    'departamento' => $departamento,
                     'municipio' => $municipio,
                     'es_principal' => !empty($item['es_principal']),
                 ];
-            } elseif (!empty($item['es_principal'])) {
+                continue;
+            }
+
+            if ($resultado[$key]['departamento'] === '' && $departamento !== '') {
+                $resultado[$key]['departamento'] = $departamento;
+            }
+            if (!empty($item['es_principal'])) {
                 $resultado[$key]['es_principal'] = true;
             }
         }
 
-        return array_values($resultado);
+        return array_values(array_map(function($item) {
+            return [
+                'departamento' => $item['departamento'] !== '' ? $item['departamento'] : 'Sin departamento',
+                'municipio' => $item['municipio'],
+                'es_principal' => !empty($item['es_principal']),
+            ];
+        }, $resultado));
+    }
+
+    private function normalizeDepartamentoOperacion($departamento) {
+        if (strcasecmp($departamento, 'Sin departamento') === 0) {
+            return '';
+        }
+
+        return $departamento;
+    }
+
+    private function canonicalizeLocationValue($value) {
+        $normalized = trim(mb_strtolower((string)$value, 'UTF-8'));
+        $normalized = strtr($normalized, [
+            'á' => 'a',
+            'é' => 'e',
+            'í' => 'i',
+            'ó' => 'o',
+            'ú' => 'u',
+            'ü' => 'u',
+            'ñ' => 'n',
+        ]);
+
+        return preg_replace('/[^a-z0-9]/', '', $normalized);
+    }
+
+    private function findMunicipioOperacionKey(array $items, $municipioKey, $allowBlankDepartment = true) {
+        foreach ($items as $key => $item) {
+            $parts = explode('|', $key, 2);
+            $departmentKey = $parts[0] ?? '';
+            $currentMunicipioKey = $parts[1] ?? '';
+            if ($currentMunicipioKey !== $municipioKey) {
+                continue;
+            }
+            if (!$allowBlankDepartment && $departmentKey === '') {
+                continue;
+            }
+
+            return $key;
+        }
+
+        return null;
     }
 
     private function replaceMunicipiosOperacion($empresaId, array $lugares) {
@@ -578,7 +655,7 @@ class EmpresaRepository {
             )");
 
             if (!$checkTable->fetchColumn()) {
-                return [];
+                return $this->getLegacyMunicipiosOperacion($empresaId);
             }
 
             $stmt = $this->db->prepare("
@@ -590,17 +667,79 @@ class EmpresaRepository {
             $stmt->execute([$empresaId]);
             $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
-            return array_map(function($row) {
+            if (empty($rows)) {
+                return $this->getLegacyMunicipiosOperacion($empresaId);
+            }
+
+            return $this->dedupeMunicipiosOperacion(array_map(function($row) {
                 return [
                     'departamento' => $row['departamento'] ?? '',
                     'municipio' => $row['municipio'] ?? '',
                     'es_principal' => $row['es_principal'] === true || $row['es_principal'] === 't',
                 ];
-            }, $rows ?: []);
+            }, $rows ?: []));
         } catch (Exception $e) {
             error_log("Error consultando municipios de operacion: " . $e->getMessage());
+            return $this->getLegacyMunicipiosOperacion($empresaId);
+        }
+    }
+
+    private function getLegacyMunicipiosOperacion($empresaId) {
+        try {
+            $checkTable = $this->db->query("SELECT EXISTS (
+                SELECT FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'empresas_configuracion'
+            )");
+
+            if (!$checkTable->fetchColumn()) {
+                return [];
+            }
+
+            $stmt = $this->db->prepare("
+                SELECT zona_operacion
+                FROM empresas_configuracion
+                WHERE empresa_id = ?
+                LIMIT 1
+            ");
+            $stmt->execute([$empresaId]);
+            $zonaOperacion = $stmt->fetchColumn();
+
+            if (empty($zonaOperacion)) {
+                return [];
+            }
+
+            return $this->normalizeMunicipiosOperacion(
+                $this->parsePostgresTextArray($zonaOperacion)
+            );
+        } catch (Exception $e) {
+            error_log("Error consultando zona de operacion legacy: " . $e->getMessage());
             return [];
         }
+    }
+
+    private function parsePostgresTextArray($value) {
+        if (!is_string($value)) {
+            return [];
+        }
+
+        $trimmed = trim($value);
+        if ($trimmed === '' || $trimmed === '{}') {
+            return [];
+        }
+
+        if ($trimmed[0] === '{' && substr($trimmed, -1) === '}') {
+            $trimmed = substr($trimmed, 1, -1);
+        }
+
+        if ($trimmed === '') {
+            return [];
+        }
+
+        $items = str_getcsv($trimmed, ',', '"', '\\');
+
+        return array_values(array_filter(array_map(function($item) {
+            return trim((string)$item);
+        }, $items)));
     }
 
     /**

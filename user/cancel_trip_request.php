@@ -7,7 +7,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -17,6 +17,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 require_once '../config/database.php';
 require_once '../config/redis.php';
 require_once '../core/Cache.php';
+require_once '../services/driver_service.php';
+require_once __DIR__ . '/../middleware/TripAccess.php';
 require_once __DIR__ . '/../services/RealtimeEventPublisher.php';
 
 try {
@@ -34,6 +36,8 @@ try {
     
     $database = new Database();
     $db = $database->getConnection();
+    $clienteId = TripAccess::requireCustomer($db, is_array($data) ? $data : []);
+    TripAccess::requireTripCustomer($db, $solicitudId, $clienteId);
     
     $db->beginTransaction();
 
@@ -89,15 +93,20 @@ try {
         $stmt->execute([$solicitud['conductor_id']]);
     }
     
+    $motivo = trim((string)($data['motivo'] ?? $data['motivo_cancelacion'] ?? 'Cancelado por el cliente'));
+    if ($motivo === '') {
+        $motivo = 'Cancelado por el cliente';
+    }
+
     // Actualizar el estado de la solicitud a cancelada
     $stmt = $db->prepare("
         UPDATE solicitudes_servicio 
         SET estado = 'cancelada',
             cancelado_en = NOW(),
-            motivo_cancelacion = 'Cancelado por el cliente'
-        WHERE id = ?
+            motivo_cancelacion = :motivo
+        WHERE id = :solicitud_id
     ");
-    $stmt->execute([$solicitudId]);
+    $stmt->execute([':motivo' => $motivo, ':solicitud_id' => $solicitudId]);
     
     // Verificar que se actualizó correctamente
     if ($stmt->rowCount() === 0) {
@@ -116,6 +125,15 @@ try {
 
     // Limpieza de cache temporal del request/candidatos.
     Cache::set('ride_request:' . $solicitudId, '{}', 1);
+
+    if (!empty($solicitud['conductor_id'])) {
+        try {
+            DriverGeoService::setDriverState((int)$solicitud['conductor_id'], 'available');
+            DriverGeoService::touchDriverHeartbeat((int)$solicitud['conductor_id'], 20);
+        } catch (Throwable $driverCacheError) {
+            error_log('[cancel_trip_request] No se pudo reactivar el conductor en Redis: ' . $driverCacheError->getMessage());
+        }
+    }
 
     // Publicar al gateway WebSocket
     try {

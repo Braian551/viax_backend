@@ -21,7 +21,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: GET, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -35,6 +35,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 }
 
 require_once '../../config/app.php';
+require_once __DIR__ . '/../../middleware/TripAccess.php';
 require_once __DIR__ . '/tracking_schema_helpers.php';
 
 function parseWaitSeconds($rawValue): int {
@@ -320,6 +321,8 @@ try {
     
     $database = new Database();
     $db = $database->getConnection();
+    $user = SessionAccess::requireUser($db);
+    TripAccess::requireTripParticipant($db, $solicitud_id, $user);
     // Obtener el último punto y si aplica, esperar cambios (long-polling).
     $ultimo_punto = getLatestTrackingPoint($db, $solicitud_id);
 

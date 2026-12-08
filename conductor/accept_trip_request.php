@@ -15,7 +15,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, X-Idempotency-Key');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization, X-Idempotency-Key');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -29,7 +29,7 @@ require_once '../config/redis.php';
 require_once '../core/Cache.php';
 require_once '../services/driver_service.php';
 require_once __DIR__ . '/../services/RealtimeEventPublisher.php';
-require_once __DIR__ . '/driver_auth.php';
+require_once __DIR__ . '/../middleware/TripAccess.php';
 
 /** Guarda asignación temporal en cache para acelerar consultas de estado. */
 function cacheTripAssignment(int $solicitudId, int $conductorId): void
@@ -107,14 +107,11 @@ try {
     }
     
     $solicitudId = intval($data['solicitud_id']);
-    $conductorId = intval($data['conductor_id']);
+    $database = new Database();
+    $db = $database->getConnection();
+    $conductorId = TripAccess::requireDriver($db, is_array($data) ? $data : []);
+    TripAccess::requireDriverEnabled($db, $conductorId, true);
 
-    // Validar sesión de conductor (modo compatible para no romper app actual).
-    $sessionToken = driverSessionTokenFromRequest($data);
-    $session = validateDriverSession($conductorId, $sessionToken, false);
-    if (!$session['ok']) {
-        throw new Exception($session['message']);
-    }
     DriverGeoService::touchDriverHeartbeat($conductorId, 20);
     
     // Clave de idempotencia: del header o generada

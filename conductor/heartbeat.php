@@ -17,7 +17,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept, X-Driver-Session');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
     http_response_code(200);
@@ -32,7 +32,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
 
 require_once __DIR__ . '/../config/app.php';
 require_once __DIR__ . '/../services/driver_service.php';
-require_once __DIR__ . '/driver_auth.php';
+require_once __DIR__ . '/../middleware/TripAccess.php';
 
 try {
     $input = json_decode(file_get_contents('php://input'), true);
@@ -40,21 +40,10 @@ try {
         throw new Exception('JSON inválido');
     }
 
-    $conductorId = isset($input['conductor_id']) ? (int)$input['conductor_id'] : 0;
-    if ($conductorId <= 0) {
-        throw new Exception('ID de conductor inválido');
-    }
-
-    $sessionToken = driverSessionTokenFromRequest($input);
-    $session = validateDriverSession($conductorId, $sessionToken, false);
-    if (!$session['ok']) {
-        http_response_code(401);
-        echo json_encode([
-            'success' => false,
-            'message' => $session['message'],
-        ]);
-        exit();
-    }
+    $database = new Database();
+    $db = $database->getConnection();
+    $conductorId = TripAccess::requireDriver($db, $input);
+    TripAccess::requireDriverEnabled($db, $conductorId, true);
 
     // Heartbeat de 20s: la app debe enviarlo cada ~10s.
     DriverGeoService::touchDriverHeartbeat($conductorId, 20);
@@ -65,7 +54,6 @@ try {
     echo json_encode([
         'success' => true,
         'message' => 'Heartbeat actualizado',
-        'session_token' => $session['session_token'],
         'heartbeat_ttl_sec' => 20,
     ]);
 } catch (Throwable $e) {

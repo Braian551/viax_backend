@@ -329,6 +329,16 @@ function setSearchRadiusCache($redis, int $requestId, float $radiusKm, float $ma
     $redis->setex('ride:' . $requestId . ':max_radius_km', $ttl, (string)round(max(1.0, $maxRadiusKm), 2));
 }
 
+function requestedSearchRadius($redis, int $requestId): ?float
+{
+    $raw = $redis->get('ride:' . $requestId . ':requested_radius_km');
+    if (!is_string($raw) || !is_numeric($raw)) {
+        return null;
+    }
+
+    return max(1.0, min(SEARCH_RADIUS_MAX_KM, (float)$raw));
+}
+
 function setUiMessage($redis, int $requestId, string $message, int $ttl = 120): void
 {
     if ($requestId <= 0) {
@@ -836,7 +846,10 @@ while (true) {
             $ride['estado'] = 'pendiente';
         }
 
-        $searchRadiusKm = MATCH_RADIUS_KM_INITIAL;
+        $searchRadiusKm = max(
+            MATCH_RADIUS_KM_INITIAL,
+            requestedSearchRadius($redis, $requestId) ?? MATCH_RADIUS_KM_INITIAL
+        );
         setMatchingStatus($redis, $requestId, 'searching', 120);
         setSearchRadiusCache($redis, $requestId, $searchRadiusKm, SEARCH_RADIUS_MAX_KM, 180);
         setUiMessage($redis, $requestId, 'Buscando conductores cercanos', 120);
@@ -891,9 +904,11 @@ while (true) {
             $ignoreRejectedDrivers = shouldIgnoreRejectedDrivers($ride);
 
             if ($offerCursor >= count($rankedAll)) {
-                $retryRadiusKm = $ignoreRejectedDrivers
+            $retryRadiusKm = $ignoreRejectedDrivers
                     ? ($searchRadiusKm * MATCH_RADIUS_RETRY_MULTIPLIER)
                     : $searchRadiusKm;
+            $retryRadiusKm = max($retryRadiusKm, requestedSearchRadius($redis, $requestId) ?? 0.0);
+            $retryRadiusKm = min(SEARCH_RADIUS_MAX_KM, $retryRadiusKm);
 
                 $searchStartMs = nowMs();
                 $rankedAll = buildRankedDrivers($db, $ride, $retryRadiusKm);

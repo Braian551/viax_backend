@@ -16,7 +16,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -24,6 +24,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 require_once '../config/database.php';
+require_once __DIR__ . '/../middleware/TripAccess.php';
 require_once '../core/Cache.php';
 require_once '../services/upfront_pricing_service.php';
 require_once __DIR__ . '/request_viewing_cache.php';
@@ -97,6 +98,8 @@ try {
     
     $database = new Database();
     $db = $database->getConnection();
+    $conductorId = TripAccess::requireDriver($db, is_array($data) ? $data : []);
+    TripAccess::requireDriverEnabled($db, $conductorId, true);
     $hasPrecioFijoColumn = conductorPendingColumnExists($db, 'solicitudes_servicio', 'precio_fijo');
     $hasRechazosTable = conductorPendingTableExists($db, 'rechazos_conductor');
     $precioFijoSelectExpr = $hasPrecioFijoColumn

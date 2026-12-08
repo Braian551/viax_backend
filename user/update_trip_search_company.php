@@ -37,6 +37,7 @@ if ($requestMethod !== 'POST') {
 }
 
 require_once __DIR__ . '/../config/app.php';
+require_once __DIR__ . '/../middleware/TripAccess.php';
 require_once __DIR__ . '/../services/matching_service.php';
 
 function normalizeVehicleTypeForSearch($rawType): string
@@ -241,6 +242,8 @@ try {
 
     $database = new Database();
     $db = $database->getConnection();
+    $clienteId = TripAccess::requireCustomer($db, $data);
+    TripAccess::requireTripCustomer($db, $solicitudId, $clienteId);
     $db->beginTransaction();
 
     $stmtSolicitud = $db->prepare("

@@ -15,7 +15,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, X-Idempotency-Key, X-Client-Version');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization, X-Idempotency-Key, X-Client-Version');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -31,7 +31,7 @@ require_once __DIR__ . '/tracking/tracking_schema_helpers.php';
 require_once '../services/trip_state_machine.php';
 require_once '../services/driver_service.php';
 require_once __DIR__ . '/../services/canonical_pricing_guard.php';
-require_once __DIR__ . '/driver_auth.php';
+require_once __DIR__ . '/../middleware/TripAccess.php';
 require_once __DIR__ . '/../services/RealtimeEventPublisher.php';
 
 function canonicalToStorageState(string $canonicalState): string
@@ -96,12 +96,10 @@ try {
         throw new Exception('solicitud_id, conductor_id y nuevo_estado son requeridos');
     }
 
-    // Validar sesión para reducir riesgo de conductores fantasma.
-    $sessionToken = driverSessionTokenFromRequest($input);
-    $session = validateDriverSession((int)$conductor_id, $sessionToken, false);
-    if (!$session['ok']) {
-        throw new Exception($session['message']);
-    }
+    $databaseAuth = new Database();
+    $dbAuth = $databaseAuth->getConnection();
+    $conductor_id = TripAccess::requireDriver($dbAuth, is_array($input) ? $input : []);
+    TripAccess::requireTripDriver($dbAuth, (int)$solicitud_id, (int)$conductor_id);
     DriverGeoService::touchDriverHeartbeat((int)$conductor_id, 20);
     
     $nuevoEstadoCanonical = TripStateMachine::normalizeState((string)$nuevo_estado);

@@ -17,7 +17,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: GET, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -25,10 +25,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 require_once '../config/database.php';
+require_once __DIR__ . '/../middleware/TripAccess.php';
 require_once '../core/Cache.php';
 require_once '../services/driver_service.php';
 require_once '../services/upfront_pricing_service.php';
-require_once __DIR__ . '/driver_auth.php';
 require_once __DIR__ . '/request_viewing_cache.php';
 
 function conductorPendingLegacyColumnExists(PDO $db, string $tableName, string $columnName): bool
@@ -86,16 +86,11 @@ try {
         throw new Exception('ID del conductor requerido');
     }
 
-    // Validación de sesión en lectura de ofertas (modo compatible).
-    $sessionToken = driverSessionTokenFromRequest($_GET);
-    $session = validateDriverSession((int)$conductorId, $sessionToken, false);
-    if (!$session['ok']) {
-        throw new Exception($session['message']);
-    }
-    DriverGeoService::touchDriverHeartbeat((int)$conductorId, 20);
-    
     $database = new Database();
     $db = $database->getConnection();
+    $conductorId = TripAccess::requireDriver($db);
+    TripAccess::requireDriverEnabled($db, $conductorId, true);
+    DriverGeoService::touchDriverHeartbeat($conductorId, 20);
     $hasPrecioFijoColumn = conductorPendingLegacyColumnExists($db, 'solicitudes_servicio', 'precio_fijo');
     $hasRechazosTable = conductorPendingLegacyTableExists($db, 'rechazos_conductor');
     $precioFijoSelectExpr = $hasPrecioFijoColumn

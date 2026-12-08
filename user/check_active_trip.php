@@ -1,7 +1,19 @@
 <?php
 require_once '../config/database.php';
+require_once __DIR__ . '/../middleware/TripAccess.php';
 
 header('Content-Type: application/json');
+$origin = trim((string)($_SERVER['HTTP_ORIGIN'] ?? ''));
+if ($origin !== '' && in_array($origin, ['https://viaxcol.online', 'https://www.viaxcol.online'], true)) {
+    header('Access-Control-Allow-Origin: ' . $origin);
+    header('Vary: Origin');
+}
+header('Access-Control-Allow-Methods: GET, OPTIONS');
+header('Access-Control-Allow-Headers: Accept, Authorization');
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
+    http_response_code(200);
+    exit();
+}
 
 $userId = $_GET['user_id'] ?? null;
 $role = $_GET['role'] ?? 'cliente'; // 'cliente' or 'conductor'
@@ -14,6 +26,12 @@ if (!$userId) {
 try {
     $database = new Database();
     $conn = $database->getConnection();
+    $user = SessionAccess::requireUser($conn);
+    $authenticatedRole = (string)$user['tipo_usuario'];
+    if (!in_array($authenticatedRole, ['cliente', 'conductor'], true) || $role !== $authenticatedRole) {
+        sendJsonResponse(false, 'Acceso denegado.', [], 403, 'FORBIDDEN');
+    }
+    $userId = (int)$user['id'];
 
     // Estados considerados como "viaje activo"
     // 'pendiente': Esperando conductor
@@ -43,6 +61,10 @@ try {
     $stmt->bindParam(':userId', $userId);
     $stmt->execute();
     $trip = $stmt->fetch(PDO::FETCH_ASSOC);
+
+    if ($trip) {
+        TripAccess::requireTripParticipant($conn, (int)$trip['id'], $user);
+    }
 
     if ($trip) {
         // Fetch conductor/client info details if needed, similar to get_trip_status

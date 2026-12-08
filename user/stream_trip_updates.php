@@ -22,7 +22,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: GET, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -45,6 +45,7 @@ while (ob_get_level() > 0) {
 ob_implicit_flush(true);
 
 require_once __DIR__ . '/../config/app.php';
+require_once __DIR__ . '/../middleware/TripAccess.php';
 
 function parseWaitSeconds($rawValue): int {
     $value = intval($rawValue ?? 25);
@@ -113,6 +114,11 @@ try {
         ]);
         exit();
     }
+
+    $database = new Database();
+    $db = $database->getConnection();
+    $user = SessionAccess::requireUser($db);
+    TripAccess::requireTripParticipant($db, $tripId, $user);
 
     $deadline = microtime(true) + $waitSeconds;
     $heartbeatEvery = 15;

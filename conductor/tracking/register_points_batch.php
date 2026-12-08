@@ -13,7 +13,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -27,6 +27,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 require_once '../../config/database.php';
+require_once __DIR__ . '/../../middleware/TripAccess.php';
 require_once __DIR__ . '/tracking_ingest_service.php';
 
 /**
@@ -76,6 +77,8 @@ try {
 
     $database = new Database();
     $db = $database->getConnection();
+    $conductorId = TripAccess::requireDriver($db, $input);
+    TripAccess::requireTripDriver($db, $solicitudId, $conductorId);
 
     $db->beginTransaction();
     $resultado = processTrackingPoints($db, $solicitudId, $conductorId, $puntos);

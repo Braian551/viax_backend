@@ -7,7 +7,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -18,7 +18,7 @@ require_once '../config/database.php';
 require_once '../config/redis.php';
 require_once '../core/Cache.php';
 require_once '../services/driver_service.php';
-require_once __DIR__ . '/driver_auth.php';
+require_once __DIR__ . '/../middleware/TripAccess.php';
 
 const RIDE_REJECTED_TTL_SEC = 600;
 const REQUEUE_AFTER_REJECT_TTL_SEC = 3;
@@ -157,16 +157,11 @@ try {
         throw new Exception('solicitud_id y conductor_id inválidos');
     }
 
-    // Validar sesión para evitar rechazos emitidos por sesiones huérfanas.
-    $sessionToken = driverSessionTokenFromRequest($data);
-    $session = validateDriverSession($conductorId, $sessionToken, false);
-    if (!$session['ok']) {
-        throw new Exception($session['message']);
-    }
-    DriverGeoService::touchDriverHeartbeat($conductorId, 20);
-    
     $database = new Database();
     $db = $database->getConnection();
+    $conductorId = TripAccess::requireDriver($db, is_array($data) ? $data : []);
+    TripAccess::requireDriverEnabled($db, $conductorId, true);
+    DriverGeoService::touchDriverHeartbeat($conductorId, 20);
     $driverDisplayName = resolveDriverName($db, $conductorId);
 
     $rechazoPersistidoEnDb = true;

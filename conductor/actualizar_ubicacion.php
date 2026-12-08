@@ -17,11 +17,11 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 require_once __DIR__ . '/../config/app.php';
 require_once __DIR__ . '/../services/driver_service.php';
-require_once __DIR__ . '/driver_auth.php';
+require_once __DIR__ . '/../middleware/TripAccess.php';
 
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
     http_response_code(200);
@@ -330,7 +330,10 @@ try {
         throw new Exception('JSON inválido');
     }
 
-    $conductorId = isset($input['conductor_id']) ? (int) $input['conductor_id'] : 0;
+    $database = new Database();
+    $db = $database->getConnection();
+    $conductorId = TripAccess::requireDriver($db, $input);
+    TripAccess::requireDriverEnabled($db, $conductorId);
     $latitud = isset($input['latitud']) ? (float) $input['latitud'] : null;
     $longitud = isset($input['longitud']) ? (float) $input['longitud'] : null;
     $velocidad = isset($input['velocidad']) ? (float) $input['velocidad'] : null;
@@ -350,12 +353,6 @@ try {
         throw new Exception('ID de conductor inválido');
     }
 
-    // Validación de sesión (modo compatible para no romper clientes legacy).
-    $sessionToken = driverSessionTokenFromRequest($input);
-    $session = validateDriverSession($conductorId, $sessionToken, false);
-    if (!$session['ok']) {
-        throw new Exception($session['message']);
-    }
     if ($latitud === null || $longitud === null) {
         throw new Exception('Latitud y longitud son requeridas');
     }
@@ -383,9 +380,6 @@ try {
     $persistirBd = shouldPersistToDatabase($conductorId);
 
     if ($persistirBd) {
-        $database = new Database();
-        $db = $database->getConnection();
-
         $query = "UPDATE detalles_conductor
                   SET latitud_actual = :latitud,
                       longitud_actual = :longitud,

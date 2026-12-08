@@ -7,11 +7,11 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../services/driver_service.php';
-require_once __DIR__ . '/driver_auth.php';
+require_once __DIR__ . '/../middleware/TripAccess.php';
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -30,8 +30,15 @@ try {
 
     $input = json_decode(file_get_contents('php://input'), true);
 
-    $conductor_id = isset($input['conductor_id']) ? intval($input['conductor_id']) : 0;
-    $disponible = isset($input['disponible']) ? intval($input['disponible']) : 0;
+    if (!is_array($input) || !array_key_exists('disponible', $input)
+        || !in_array((string)$input['disponible'], ['0', '1'], true)) {
+        http_response_code(422);
+        echo json_encode(['success' => false, 'message' => 'El campo disponible debe ser 0 o 1']);
+        exit();
+    }
+
+    $conductor_id = TripAccess::requireDriver($db, $input);
+    $disponible = (int)$input['disponible'];
     $latitud = isset($input['latitud']) ? floatval($input['latitud']) : null;
     $longitud = isset($input['longitud']) ? floatval($input['longitud']) : null;
 
@@ -39,15 +46,12 @@ try {
         throw new Exception('ID de conductor inválido');
     }
 
-    // Validar sesión del conductor en modo compatible (no rompe clientes actuales).
-    $sessionToken = driverSessionTokenFromRequest($input);
-    $session = validateDriverSession($conductor_id, $sessionToken, false);
-    if (!$session['ok']) {
-        throw new Exception($session['message']);
+    if ($disponible === 1) {
+        TripAccess::requireDriverEnabled($db, $conductor_id);
     }
 
     // Verificar si existe registro en detalles_conductor
-    $query_check = "SELECT id, aprobado, estado_verificacion FROM detalles_conductor WHERE usuario_id = :conductor_id";
+    $query_check = "SELECT id, aprobado, LOWER(COALESCE(estado_verificacion, '')) AS estado_verificacion FROM detalles_conductor WHERE usuario_id = :conductor_id";
     $stmt_check = $db->prepare($query_check);
     $stmt_check->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
     $stmt_check->execute();

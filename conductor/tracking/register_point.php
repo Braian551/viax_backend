@@ -32,7 +32,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -46,9 +46,13 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 require_once '../../config/database.php';
+require_once __DIR__ . '/../../middleware/TripAccess.php';
 
 try {
     $input = json_decode(file_get_contents('php://input'), true);
+    if (!is_array($input)) {
+        throw new Exception('JSON inválido');
+    }
     
     // Validar campos requeridos
     $required = ['solicitud_id', 'conductor_id', 'latitud', 'longitud', 'distancia_acumulada_km', 'tiempo_transcurrido_seg'];
@@ -84,6 +88,8 @@ try {
     
     $database = new Database();
     $db = $database->getConnection();
+    $conductor_id = TripAccess::requireDriver($db, $input);
+    TripAccess::requireTripDriver($db, $solicitud_id, $conductor_id);
     
     // Verificar que el viaje existe y está en curso
     $stmt = $db->prepare("

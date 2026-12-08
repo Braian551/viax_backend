@@ -39,7 +39,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: GET, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -1352,6 +1352,9 @@ try {
     // ── Conexión a base de datos ────────────────────────────────────
     $database = new Database();
     $db       = $database->getConnection();
+    require_once __DIR__ . '/../middleware/TripAccess.php';
+    $user = SessionAccess::requireUser($db);
+    TripAccess::requireTripParticipant($db, $solicitudId, $user);
 
     // ── Preparar statements (se reutilizan en el loop) ──────────────
     $fullStmt   = buildFullTripStmt($db);

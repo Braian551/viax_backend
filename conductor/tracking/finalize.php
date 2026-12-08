@@ -21,7 +21,7 @@ if ($origin !== '' && in_array($origin, $allowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -35,6 +35,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 require_once __DIR__ . '/../../config/app.php';
+require_once __DIR__ . '/../../middleware/TripAccess.php';
 require_once __DIR__ . '/tracking_schema_helpers.php';
 require_once __DIR__ . '/../../services/traffic_zone_resolver.php';
 require_once __DIR__ . '/../../services/traffic_cache.php';
@@ -685,6 +686,8 @@ try {
     
     $database = new Database();
     $db = $database->getConnection();
+    $conductor_id = TripAccess::requireDriver($db, $input);
+    TripAccess::requireTripDriver($db, $solicitud_id, $conductor_id);
 
     $hasMetricsLocked = trackingColumnExists($db, 'solicitudes_servicio', 'metrics_locked');
     $hasDistanceFinal = trackingColumnExists($db, 'solicitudes_servicio', 'distance_final');

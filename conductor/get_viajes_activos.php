@@ -7,9 +7,15 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: GET');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
+
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
+    http_response_code(200);
+    exit();
+}
 
 require_once '../config/database.php';
+require_once __DIR__ . '/../middleware/TripAccess.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     http_response_code(405);
@@ -21,11 +27,7 @@ try {
     $database = new Database();
     $db = $database->getConnection();
 
-    $conductor_id = isset($_GET['conductor_id']) ? intval($_GET['conductor_id']) : 0;
-
-    if ($conductor_id <= 0) {
-        throw new Exception('ID de conductor inválido');
-    }
+    $conductor_id = TripAccess::requireDriver($db);
 
     // Obtener viajes activos (en_camino, en_progreso, por_iniciar)
     $query = "SELECT 
@@ -33,28 +35,31 @@ try {
                 s.tipo_servicio,
                 s.estado,
                 s.precio_estimado,
-                s.distancia_km,
-                s.duracion_estimada,
-                s.fecha_solicitud,
-                uo.direccion as origen,
-                uo.latitud as origen_lat,
-                uo.longitud as origen_lng,
-                ud.direccion as destino,
-                ud.latitud as destino_lat,
-                ud.longitud as destino_lng,
+                s.distancia_estimada AS distancia_km,
+                s.tiempo_estimado AS duracion_estimada,
+                s.fecha_creacion AS fecha_solicitud,
+                s.direccion_recogida AS origen,
+                s.latitud_recogida AS origen_lat,
+                s.longitud_recogida AS origen_lng,
+                s.direccion_destino AS destino,
+                s.latitud_destino AS destino_lat,
+                s.longitud_destino AS destino_lng,
                 u.nombre as cliente_nombre,
                 u.apellido as cliente_apellido,
                 u.telefono as cliente_telefono
               FROM solicitudes_servicio s
-              INNER JOIN usuarios u ON s.usuario_id = u.id
-              LEFT JOIN ubicaciones_usuario uo ON s.ubicacion_origen_id = uo.id
-              LEFT JOIN ubicaciones_usuario ud ON s.ubicacion_destino_id = ud.id
-              WHERE s.conductor_id = :conductor_id
-              AND s.estado IN ('en_camino', 'en_progreso', 'por_iniciar', 'aceptada')
-              ORDER BY s.fecha_solicitud DESC";
+              LEFT JOIN usuarios u ON s.cliente_id = u.id
+              WHERE (s.conductor_id = :driver_primary OR EXISTS (
+                    SELECT 1 FROM asignaciones_conductor ac
+                    WHERE ac.solicitud_id = s.id AND ac.conductor_id = :driver_assignment
+                      AND ac.estado IN ('asignado', 'llegado', 'en_curso')
+              ))
+              AND s.estado IN ('aceptada', 'conductor_llego', 'recogido', 'en_curso', 'en_viaje')
+              ORDER BY s.fecha_creacion DESC";
     
     $stmt = $db->prepare($query);
-    $stmt->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
+    $stmt->bindParam(':driver_primary', $conductor_id, PDO::PARAM_INT);
+    $stmt->bindParam(':driver_assignment', $conductor_id, PDO::PARAM_INT);
     $stmt->execute();
 
     $viajes = $stmt->fetchAll(PDO::FETCH_ASSOC);

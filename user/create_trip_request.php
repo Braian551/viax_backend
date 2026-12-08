@@ -15,7 +15,7 @@ if ($origin !== '' && in_array($origin, $allowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, X-Idempotency-Key, X-Timestamp, X-Nonce, X-Signature, X-Device-Fingerprint, X-Device-Model, X-Device-Platform, X-Integrity-Score, X-Integrity-Warning');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization, X-Idempotency-Key, X-Timestamp, X-Nonce, X-Signature, X-Device-Fingerprint, X-Device-Model, X-Device-Platform, X-Integrity-Score, X-Integrity-Warning');
 
 // Compatibilidad para ejecución por CLI.
 if (php_sapi_name() === 'cli') {
@@ -28,6 +28,7 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'OPTIONS
 }
 
 require_once __DIR__ . '/../config/app.php';
+require_once __DIR__ . '/../middleware/TripAccess.php';
 require_once __DIR__ . '/../services/matching_service.php';
 require_once __DIR__ . '/../services/eta_service.php';
 require_once __DIR__ . '/../services/pickup_eta_service.php';
@@ -229,6 +230,7 @@ try {
     
     $database = new Database();
     $db = $database->getConnection();
+    $usuarioId = TripAccess::requireCustomer($db, $data);
 
     try {
         $redis = Cache::redis();

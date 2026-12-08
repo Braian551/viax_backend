@@ -11,6 +11,36 @@ header('Access-Control-Allow-Headers: Content-Type, Accept');
 
 require_once '../config/database.php';
 
+function normalizeConductorVehicleType($rawType): string
+{
+    $normalized = strtolower(trim((string)$rawType));
+
+    $aliases = [
+        '' => 'moto',
+        'vehiculo' => 'moto',
+        'vehículo' => 'moto',
+        'vehicle' => 'moto',
+        'moto' => 'moto',
+        'motocicleta' => 'moto',
+        'motorcycle' => 'moto',
+        'moto_standard' => 'moto',
+        'mototaxi' => 'mototaxi',
+        'moto_taxi' => 'mototaxi',
+        'moto taxi' => 'mototaxi',
+        'motocarro' => 'mototaxi',
+        'taxi' => 'taxi',
+        'auto' => 'auto',
+        'carro' => 'auto',
+        'automovil' => 'auto',
+        'automóvil' => 'auto',
+        'car' => 'auto',
+        'sedan' => 'auto',
+        'sedán' => 'auto',
+    ];
+
+    return $aliases[$normalized] ?? 'moto';
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
     exit();
@@ -68,7 +98,7 @@ try {
     // Vehicle info
     if (isset($input['vehiculo_tipo'])) {
         $updateFields[] = "vehiculo_tipo = :vehiculo_tipo";
-        $params[':vehiculo_tipo'] = $input['vehiculo_tipo'];
+        $params[':vehiculo_tipo'] = normalizeConductorVehicleType($input['vehiculo_tipo']);
     }
     if (isset($input['vehiculo_marca'])) {
         $updateFields[] = "vehiculo_marca = :vehiculo_marca";

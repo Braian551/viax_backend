@@ -83,6 +83,53 @@ function conductorPendingTableExists(PDO $db, string $tableName): bool
     return $cache[$key];
 }
 
+function normalizeConductorPendingVehicleType(?string $rawVehicleType): string
+{
+    $normalized = strtolower(trim((string)$rawVehicleType));
+
+    $aliases = [
+        '' => 'moto',
+        'moto' => 'moto',
+        'moto_standard' => 'moto',
+        'mototaxi' => 'mototaxi',
+        'moto_taxi' => 'mototaxi',
+        'moto taxi' => 'mototaxi',
+        'motocarro' => 'mototaxi',
+        'auto' => 'auto',
+        'carro' => 'auto',
+        'automovil' => 'auto',
+        'carro_carga' => 'auto',
+        'sedan' => 'auto',
+        'taxi' => 'taxi',
+    ];
+
+    return $aliases[$normalized] ?? 'moto';
+}
+
+function conductorHasDirectedOfferForRequest($redis, int $requestId, int $conductorId): bool
+{
+    if (!$redis || $requestId <= 0 || $conductorId <= 0) {
+        return false;
+    }
+
+    try {
+        $currentDriverRaw = $redis->get('ride:' . $requestId . ':current_driver');
+        if (is_string($currentDriverRaw) && (int)$currentDriverRaw === $conductorId) {
+            return true;
+        }
+
+        $statusRaw = $redis->get('ride:' . $requestId . ':driver:' . $conductorId . ':status');
+        $status = strtolower(trim((string)$statusRaw));
+        if (in_array($status, ['pending', 'accepted'], true)) {
+            return true;
+        }
+    } catch (Throwable $e) {
+        return false;
+    }
+
+    return false;
+}
+
 try {
     $data = json_decode(file_get_contents('php://input'), true);
     
@@ -95,11 +142,13 @@ try {
     $latitudActual = $data['latitud_actual'];
     $longitudActual = $data['longitud_actual'];
     $radioKm = $data['radio_km'] ?? 5.0;
+    $requestId = isset($data['request_id']) ? (int)$data['request_id'] : 0;
     
     $database = new Database();
     $db = $database->getConnection();
     $conductorId = TripAccess::requireDriver($db, is_array($data) ? $data : []);
     TripAccess::requireDriverEnabled($db, $conductorId, true);
+    $redis = Cache::redis();
     $hasPrecioFijoColumn = conductorPendingColumnExists($db, 'solicitudes_servicio', 'precio_fijo');
     $hasRechazosTable = conductorPendingTableExists($db, 'rechazos_conductor');
     $precioFijoSelectExpr = $hasPrecioFijoColumn
@@ -209,8 +258,9 @@ try {
     }
     
     // Filtrar por tipo de vehículo y empresa del conductor
-    $conductorVehiculoTipo = $conductor['vehiculo_tipo'];
+    $conductorVehiculoTipo = normalizeConductorPendingVehicleType($conductor['vehiculo_tipo'] ?? null);
     $conductorEmpresaId = $conductor['empresa_id'];
+    $hasDirectedOffer = $requestId > 0 && conductorHasDirectedOfferForRequest($redis, $requestId, (int)$conductorId);
     
     $queryBase .= "
         WHERE (
@@ -238,6 +288,11 @@ try {
               )
         )";
 
+    if ($requestId > 0) {
+        $queryBase .= "
+        AND s.id = ?";
+    }
+
     if ($hasRechazosTable) {
         $queryBase .= "
         AND NOT EXISTS (
@@ -248,7 +303,8 @@ try {
         )";
     }
 
-    $queryBase .= "
+    if (!$hasDirectedOffer) {
+        $queryBase .= "
         AND (6371 * acos(
             cos(radians(?)) * cos(radians(s.latitud_recogida)) *
             cos(radians(s.longitud_recogida) - radians(?)) +
@@ -256,6 +312,7 @@ try {
         )) <= ?
         AND (s.tipo_vehiculo IS NULL OR s.tipo_vehiculo = ?)
         AND (s.empresa_id IS NULL OR s.empresa_id = ?)";
+    }
     
     // Orden: Primero favoritos, luego por score de confianza, finalmente por distancia
     if ($includeConfianza) {
@@ -288,16 +345,22 @@ try {
     $paramsQuery[] = $conductorId; // bloqueos (cliente -> conductor)
     $paramsQuery[] = $conductorId; // bloqueos (conductor -> cliente)
 
+    if ($requestId > 0) {
+        $paramsQuery[] = $requestId;
+    }
+
     if ($hasRechazosTable) {
         $paramsQuery[] = $conductorId; // rechazos por ride
     }
 
-    $paramsQuery[] = $latitudActual;
-    $paramsQuery[] = $longitudActual;
-    $paramsQuery[] = $latitudActual;
-    $paramsQuery[] = $radioKm;
-    $paramsQuery[] = $conductorVehiculoTipo;
-    $paramsQuery[] = $conductorEmpresaId;
+    if (!$hasDirectedOffer) {
+        $paramsQuery[] = $latitudActual;
+        $paramsQuery[] = $longitudActual;
+        $paramsQuery[] = $latitudActual;
+        $paramsQuery[] = $radioKm;
+        $paramsQuery[] = $conductorVehiculoTipo;
+        $paramsQuery[] = $conductorEmpresaId;
+    }
 
     $stmt->execute($paramsQuery);
     
@@ -305,7 +368,6 @@ try {
 
     // Filtro adicional en Redis para bloquear rechazos por ride incluso tras reconexión.
     try {
-        $redis = Cache::redis();
         if ($redis && !empty($solicitudes)) {
             $solicitudes = array_values(array_filter($solicitudes, static function (array $solicitud) use ($redis, $conductorId): bool {
                 $rideId = isset($solicitud['id']) ? (int)$solicitud['id'] : 0;

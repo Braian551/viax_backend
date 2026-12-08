@@ -62,6 +62,7 @@ class CompanyService {
      */
     public function getCompaniesByMunicipality($municipio, $latitud, $longitud, $distanciaKm, $duracionMinutos, $radioKm = 10, $search = '') {
         error_log('[CompanySearch] municipality_detected=' . $municipio);
+        DriverGeoService::cleanupStaleAvailableDrivers($this->conn);
         $empresas = $this->findOperatingCompanies($municipio, $search);
 
         // Fallback por proximidad de conductores con radios escalonados.
@@ -140,6 +141,7 @@ class CompanyService {
                 LEFT JOIN empresas_configuracion ecf ON e.id = ecf.empresa_id
                 INNER JOIN usuarios u ON u.empresa_id = e.id
                 INNER JOIN detalles_conductor dc ON dc.usuario_id = u.id
+                LEFT JOIN drivers_live_location dll ON dll.conductor_id = u.id
                 WHERE e.estado = 'activo'
                   AND e.verificada = true
                   AND u.tipo_usuario = 'conductor'
@@ -148,6 +150,7 @@ class CompanyService {
                   AND dc.estado_verificacion = 'aprobado'
                   AND dc.latitud_actual IS NOT NULL
                   AND dc.longitud_actual IS NOT NULL
+                  AND " . DriverGeoService::freshDriverWhereSql('dc', 'dll') . "
                   $searchQuery
                 GROUP BY e.id, e.nombre, e.logo_url, e.verificada, ec.municipio, ecf.zona_operacion
                 HAVING MIN(
@@ -206,6 +209,7 @@ class CompanyService {
                     LEFT JOIN empresas_configuracion ecf ON e.id = ecf.empresa_id
                     INNER JOIN usuarios u ON u.empresa_id = e.id
                     INNER JOIN detalles_conductor dc ON dc.usuario_id = u.id
+                    LEFT JOIN drivers_live_location dll ON dll.conductor_id = u.id
                     WHERE e.estado = 'activo'
                       AND e.verificada = true
                       AND u.tipo_usuario = 'conductor'
@@ -214,6 +218,7 @@ class CompanyService {
                       AND dc.estado_verificacion = 'aprobado'
                       AND dc.latitud_actual IS NOT NULL
                       AND dc.longitud_actual IS NOT NULL
+                      AND " . DriverGeoService::freshDriverWhereSql('dc', 'dll') . "
                       $searchQuery
                     GROUP BY e.id, e.nombre, e.logo_url, e.verificada, ec.municipio, ecf.zona_operacion
                     HAVING MIN(
@@ -247,57 +252,221 @@ class CompanyService {
     }
 
     private function findOperatingCompanies($municipio, $search = '') {
-        $municipality = $this->normalizeMunicipio($municipio);
-        $normalize = static fn (string $column): string =>
-            "translate(lower(trim($column)), 'áéíóúüñ', 'aeiouun')";
-        $coverage = $normalize('m.municipio');
-        $headquarters = $normalize('e.municipio');
-        $contact = $normalize('ec.municipio');
-        $legacy = $normalize('zona');
-        $searchSql = $search !== '' ? ' AND (e.nombre ILIKE :name_search OR e.id::text ILIKE :id_search)' : '';
+        $municipioOriginal = trim((string)$municipio);
+        $municipioNormalizado = $this->normalizeMunicipio($municipioOriginal);
+        if ($municipioNormalizado === '') {
+            return [];
+        }
+
+        $operationTableExists = $this->hasOperationMunicipalitiesTable();
+        $searchSql = $search !== ''
+            ? ' AND (e.nombre ILIKE :name_search OR e.id::text ILIKE :id_search)'
+            : '';
+        $legacyCoverage = "(
+            " . $this->canonicalMunicipioSql('e.municipio') . " = :headquarters_exact
+            OR " . $this->canonicalMunicipioSql('e.municipio') . " LIKE :headquarters_partial
+            OR " . $this->canonicalMunicipioSql('ec.municipio') . " = :contact_exact
+            OR " . $this->canonicalMunicipioSql('ec.municipio') . " LIKE :contact_partial
+            OR EXISTS (
+                SELECT 1
+                  FROM unnest(ecf.zona_operacion) AS zona
+                 WHERE " . $this->canonicalMunicipioSql('zona') . " = :zone_exact
+                    OR " . $this->canonicalMunicipioSql('zona') . " LIKE :zone_partial
+            )
+        )";
+        $coverage = $operationTableExists
+            ? "(
+                EXISTS (
+                    SELECT 1
+                      FROM empresa_municipios_operacion m
+                     WHERE m.empresa_id = e.id
+                       AND (" . $this->canonicalMunicipioSql('m.municipio') . " = :operation_exact
+                            OR " . $this->canonicalMunicipioSql('m.municipio') . " LIKE :operation_partial)
+                )
+                OR (
+                    NOT EXISTS (SELECT 1 FROM empresa_municipios_operacion m WHERE m.empresa_id = e.id)
+                    AND $legacyCoverage
+                )
+            )"
+            : $legacyCoverage;
 
         $query = "
             SELECT DISTINCT e.id, e.nombre, e.logo_url, e.verificada,
-                COALESCE(NULLIF(e.municipio, ''), ec.municipio) AS municipio,
-                COALESCE(ecf.zona_operacion, ARRAY[]::TEXT[]) AS zona_operacion,
-                (SELECT COALESCE(AVG(cal.calificacion), 0)
-                 FROM calificaciones cal JOIN usuarios u ON cal.usuario_calificado_id = u.id
-                 WHERE u.empresa_id = e.id) AS calificacion_promedio
-            FROM empresas_transporte e
-            LEFT JOIN empresas_contacto ec ON e.id = ec.empresa_id
-            LEFT JOIN empresas_configuracion ecf ON e.id = ecf.empresa_id
-            WHERE e.estado = 'activo' AND e.verificada = true
-              AND (
-                  EXISTS (SELECT 1 FROM empresa_municipios_operacion m
-                          WHERE m.empresa_id = e.id AND $coverage = :coverage)
-                  OR (
-                      NOT EXISTS (SELECT 1 FROM empresa_municipios_operacion m WHERE m.empresa_id = e.id)
-                      AND ($headquarters = :headquarters OR $contact = :contact
-                          OR EXISTS (SELECT 1 FROM unnest(ecf.zona_operacion) AS zona WHERE $legacy = :legacy))
-                  )
-              )
-              $searchSql";
+                   COALESCE(NULLIF(e.municipio, ''), ec.municipio) AS municipio,
+                   COALESCE(ecf.zona_operacion, ARRAY[]::TEXT[]) AS zona_operacion,
+                   (SELECT COALESCE(AVG(cal.calificacion), 0)
+                      FROM calificaciones cal
+                      JOIN usuarios u ON cal.usuario_calificado_id = u.id
+                     WHERE u.empresa_id = e.id) AS calificacion_promedio
+              FROM empresas_transporte e
+              LEFT JOIN empresas_contacto ec ON e.id = ec.empresa_id
+              LEFT JOIN empresas_configuracion ecf ON e.id = ecf.empresa_id
+             WHERE e.estado = 'activo'
+               AND e.verificada = true
+               AND $coverage
+               $searchSql";
+
+        $partial = '%' . $municipioNormalizado . '%';
         $parameters = [
-            ':coverage' => $municipality, ':headquarters' => $municipality,
-            ':contact' => $municipality, ':legacy' => $municipality,
+            ':headquarters_exact' => $municipioNormalizado,
+            ':headquarters_partial' => $partial,
+            ':contact_exact' => $municipioNormalizado,
+            ':contact_partial' => $partial,
+            ':zone_exact' => $municipioNormalizado,
+            ':zone_partial' => $partial,
+        ];
+        if ($operationTableExists) {
+            $parameters[':operation_exact'] = $municipioNormalizado;
+            $parameters[':operation_partial'] = $partial;
+        }
+        if ($search !== '') {
+            $parameters[':name_search'] = '%' . $search . '%';
+            $parameters[':id_search'] = '%' . $search . '%';
+        }
+
+        try {
+            $stmt = $this->conn->prepare($query);
+            $stmt->execute($parameters);
+            $empresas = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        } catch (PDOException $e) {
+            error_log('CompanyService: Error en consulta avanzada: ' . $e->getMessage());
+            $empresas = $this->findOperatingCompaniesSimple($municipioOriginal, $search);
+        }
+
+        if (empty($empresas) && $this->isDevMode()) {
+            $queryFallback = "
+                SELECT e.id, e.nombre, e.logo_url, e.verificada, ec.municipio,
+                       COALESCE(ecf.zona_operacion, ARRAY[]::TEXT[]) AS zona_operacion,
+                       (SELECT COALESCE(AVG(cal.calificacion), 0)
+                          FROM calificaciones cal
+                          JOIN usuarios u ON cal.usuario_calificado_id = u.id
+                         WHERE u.empresa_id = e.id) AS calificacion_promedio
+                  FROM empresas_transporte e
+                  LEFT JOIN empresas_contacto ec ON e.id = ec.empresa_id
+                  LEFT JOIN empresas_configuracion ecf ON e.id = ecf.empresa_id
+                 WHERE e.estado = 'activo' AND e.verificada = true
+                 LIMIT 10";
+            $stmt = $this->conn->prepare($queryFallback);
+            $stmt->execute();
+            $empresas = $stmt->fetchAll(PDO::FETCH_ASSOC);
+        }
+
+        return $empresas;
+    }
+
+    private function findOperatingCompaniesSimple($municipio, $search = '') {
+        $municipioNormalizado = $this->normalizeMunicipio((string)$municipio);
+        if ($municipioNormalizado === '') {
+            return [];
+        }
+
+        $searchSql = $search !== ''
+            ? ' AND (e.nombre ILIKE :name_search OR e.id::text ILIKE :id_search)'
+            : '';
+        $query = "
+            SELECT DISTINCT e.id, e.nombre, e.logo_url, e.verificada, ec.municipio,
+                   COALESCE(ecf.zona_operacion, ARRAY[]::TEXT[]) AS zona_operacion,
+                   (SELECT COALESCE(AVG(cal.calificacion), 0)
+                      FROM calificaciones cal
+                      JOIN usuarios u ON cal.usuario_calificado_id = u.id
+                     WHERE u.empresa_id = e.id) AS calificacion_promedio
+              FROM empresas_transporte e
+              LEFT JOIN empresas_contacto ec ON e.id = ec.empresa_id
+              LEFT JOIN empresas_configuracion ecf ON e.id = ecf.empresa_id
+             WHERE e.estado = 'activo'
+               AND e.verificada = true
+               AND (
+                    " . $this->canonicalMunicipioSql('e.municipio') . " = :headquarters_exact
+                    OR " . $this->canonicalMunicipioSql('e.municipio') . " LIKE :headquarters_partial
+                    OR " . $this->canonicalMunicipioSql('ec.municipio') . " = :contact_exact
+                    OR " . $this->canonicalMunicipioSql('ec.municipio') . " LIKE :contact_partial
+                    OR EXISTS (
+                        SELECT 1 FROM unnest(ecf.zona_operacion) AS zona
+                         WHERE " . $this->canonicalMunicipioSql('zona') . " = :zone_exact
+                            OR " . $this->canonicalMunicipioSql('zona') . " LIKE :zone_partial
+                    )
+               )
+               $searchSql";
+        $partial = '%' . $municipioNormalizado . '%';
+        $parameters = [
+            ':headquarters_exact' => $municipioNormalizado,
+            ':headquarters_partial' => $partial,
+            ':contact_exact' => $municipioNormalizado,
+            ':contact_partial' => $partial,
+            ':zone_exact' => $municipioNormalizado,
+            ':zone_partial' => $partial,
         ];
         if ($search !== '') {
             $parameters[':name_search'] = '%' . $search . '%';
             $parameters[':id_search'] = '%' . $search . '%';
         }
+
         $stmt = $this->conn->prepare($query);
         $stmt->execute($parameters);
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
 
+    private function hasOperationMunicipalitiesTable() {
+        static $exists = null;
+        if ($exists !== null) {
+            return $exists;
+        }
+
+        try {
+            $stmt = $this->conn->query("
+                SELECT EXISTS (
+                    SELECT FROM information_schema.tables
+                    WHERE table_schema = 'public'
+                    AND table_name = 'empresa_municipios_operacion'
+                )
+            ");
+            $exists = (bool)$stmt->fetchColumn();
+        } catch (Throwable $e) {
+            error_log('CompanyService operation municipalities table check error: ' . $e->getMessage());
+            $exists = false;
+        }
+
+        return $exists;
+    }
+
     /**
      * Normaliza el nombre del municipio (quita tildes, espacios extra, etc.)
      */
-    private function normalizeMunicipio(string $municipio): string {
-        return strtr(mb_strtolower(trim($municipio), 'UTF-8'), [
-            'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u',
-            'ü' => 'u', 'ñ' => 'n',
+    private function normalizeMunicipio($municipio) {
+        // Quitar tildes manualmente
+        $tildes = ['á'=>'a', 'é'=>'e', 'í'=>'i', 'ó'=>'o', 'ú'=>'u',
+                   'Á'=>'A', 'É'=>'E', 'Í'=>'I', 'Ó'=>'O', 'Ú'=>'U',
+                   'ñ'=>'n', 'Ñ'=>'N'];
+        $normalizado = mb_strtolower(trim((string)$municipio), 'UTF-8');
+        $normalizado = strtr($normalizado, [
+            'á' => 'a',
+            'é' => 'e',
+            'í' => 'i',
+            'ó' => 'o',
+            'ú' => 'u',
+            'ü' => 'u',
+            'ñ' => 'n',
         ]);
+        return preg_replace('/[^a-z0-9]/', '', $normalizado);
+    }
+
+    private function canonicalMunicipioSql($expression) {
+        return "regexp_replace(translate(lower(coalesce($expression, '')), 'áéíóúüñÁÉÍÓÚÜÑ', 'aeiouunaeiouun'), '[^a-z0-9]', '', 'g')";
+    }
+
+    /**
+     * Verifica si estamos en modo desarrollo
+     */
+    private function isDevMode() {
+        $env = getenv('APP_ENV');
+        if ($env === 'development' || $env === 'dev') {
+            return true;
+        }
+        // Solo verificar constante si está definida
+        if (defined('APP_ENV')) {
+            return constant('APP_ENV') === 'development';
+        }
+        return false;
     }
 
     private function getVehicleTypesByCompanies($empresaIds) {
@@ -359,6 +528,7 @@ class CompanyService {
                 ) as conductor_mas_cercano_km
             FROM usuarios u
             INNER JOIN detalles_conductor dc ON u.id = dc.usuario_id
+            LEFT JOIN drivers_live_location dll ON dll.conductor_id = u.id
             WHERE u.tipo_usuario = 'conductor'
             AND u.es_activo = 1
             AND u.empresa_id IN ($placeholders)
@@ -366,6 +536,7 @@ class CompanyService {
             AND dc.estado_verificacion = 'aprobado'
             AND dc.latitud_actual IS NOT NULL
             AND dc.longitud_actual IS NOT NULL
+            AND " . DriverGeoService::freshDriverWhereSql('dc', 'dll') . "
             AND (6371 * acos(
                 cos(radians(?)) * cos(radians(dc.latitud_actual)) *
                 cos(radians(dc.longitud_actual) - radians(?)) +

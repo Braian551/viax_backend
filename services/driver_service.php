@@ -17,6 +17,8 @@ class DriverGeoService
     private const LAST_GRID_CITY_PREFIX = 'drivers:last_grid_city:';
     private const LAST_CITY_PREFIX = 'drivers:last_city:';
     private const HEARTBEAT_PREFIX = 'driver:heartbeat:';
+    private const HEARTBEAT_TTL_SEC = 20;
+    private const DB_FRESHNESS_WINDOW_SEC = 90;
 
     public static function upsertDriverLocation(
         int $driverId,
@@ -342,7 +344,7 @@ class DriverGeoService
         return $redis->sIsMember(self::AVAILABLE_KEY, (string)$driverId);
     }
 
-    public static function touchDriverHeartbeat(int $driverId, int $ttlSec = 20): void
+    public static function touchDriverHeartbeat(int $driverId, int $ttlSec = self::HEARTBEAT_TTL_SEC): void
     {
         $redis = Cache::redis();
         if (!$redis || $driverId <= 0) {
@@ -350,6 +352,69 @@ class DriverGeoService
         }
 
         $redis->setex(self::HEARTBEAT_PREFIX . $driverId, $ttlSec, (string)time());
+    }
+
+    public static function getHeartbeatTtlSeconds(): int
+    {
+        return self::HEARTBEAT_TTL_SEC;
+    }
+
+    public static function getDbFreshnessWindowSeconds(): int
+    {
+        return self::DB_FRESHNESS_WINDOW_SEC;
+    }
+
+    public static function freshDriverTimestampSql(string $detailsAlias = 'dc', string $liveAlias = 'dll'): string
+    {
+        return "GREATEST(COALESCE({$liveAlias}.updated_at, TIMESTAMP 'epoch'), COALESCE({$detailsAlias}.ultima_actualizacion, TIMESTAMP 'epoch'))";
+    }
+
+    public static function freshDriverWhereSql(string $detailsAlias = 'dc', string $liveAlias = 'dll'): string
+    {
+        return self::freshDriverTimestampSql($detailsAlias, $liveAlias)
+            . " >= NOW() - INTERVAL '" . self::DB_FRESHNESS_WINDOW_SEC . " seconds'";
+    }
+
+    /**
+     * Corrige registros legacy que quedaron como disponibles sin heartbeat ni ubicación reciente.
+     *
+     * @return int[] IDs de conductores saneados en BD
+     */
+    public static function cleanupStaleAvailableDrivers(PDO $db): array
+    {
+        $freshSql = self::freshDriverWhereSql('dc', 'dll');
+        $query = "
+            UPDATE detalles_conductor dc
+            SET disponible = 0
+            FROM usuarios u
+            LEFT JOIN drivers_live_location dll ON dll.conductor_id = u.id
+            WHERE u.id = dc.usuario_id
+              AND u.tipo_usuario = 'conductor'
+              AND u.es_activo = 1
+              AND dc.disponible = 1
+              AND NOT ({$freshSql})
+            RETURNING dc.usuario_id
+        ";
+
+        try {
+            $stmt = $db->prepare($query);
+            $stmt->execute();
+            $driverIds = array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+
+            if (!empty($driverIds)) {
+                foreach ($driverIds as $driverId) {
+                    if ($driverId > 0) {
+                        self::setDriverState($driverId, 'offline');
+                        self::removeDriverFromRealtimeIndexes($driverId);
+                    }
+                }
+            }
+
+            return $driverIds;
+        } catch (Throwable $e) {
+            error_log('[DriverGeoService] cleanupStaleAvailableDrivers warning: ' . $e->getMessage());
+            return [];
+        }
     }
 
     public static function removeDriverFromRealtimeIndexes(int $driverId, ?int $cityId = null): void

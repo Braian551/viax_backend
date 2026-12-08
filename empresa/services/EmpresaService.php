@@ -9,6 +9,7 @@ require_once __DIR__ . '/../validators/EmpresaValidator.php';
 require_once __DIR__ . '/../repositories/EmpresaRepository.php';
 require_once __DIR__ . '/../../utils/Mailer.php';
 require_once __DIR__ . '/../../utils/NotificationHelper.php';
+require_once __DIR__ . '/../../utils/PhoneNormalizer.php';
 
 class EmpresaService {
     
@@ -29,6 +30,8 @@ class EmpresaService {
      * @return array registration result + data for notifications
      */
     public function processRegistration($input) {
+        $input = $this->normalizePhoneFields($input);
+
         // 1. Validate all inputs
         $email = $this->validator->validateAll($input);
         
@@ -427,6 +430,16 @@ class EmpresaService {
         $normalized = strtolower(trim($value));
         return $normalized === '' ? null : $normalized;
     }
+
+    private function normalizePhoneFields(array $input): array {
+        foreach (['telefono', 'telefono_secundario', 'representante_telefono'] as $field) {
+            if (array_key_exists($field, $input)) {
+                $input[$field] = PhoneNormalizer::normalize($input[$field]);
+            }
+        }
+
+        return $input;
+    }
     
     private function processVehicleTypes($types) {
         if (is_string($types)) {
@@ -487,6 +500,7 @@ class EmpresaService {
             'direccion' => $input['direccion'] ?? null,
             'municipio' => $input['municipio'] ?? null,
             'departamento' => $input['departamento'] ?? null,
+            'municipios_operacion' => $input['municipios_operacion'] ?? [],
             'representante_nombre' => $representanteNombreCompleto,
             'representante_telefono' => $input['representante_telefono'] ?? null,
             'representante_email' => $input['representante_email'] ?? null,

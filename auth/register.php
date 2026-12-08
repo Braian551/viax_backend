@@ -2,6 +2,7 @@
 // Incluir configuración
 require_once '../config/config.php';
 require_once '../services/EmailService.php';
+require_once '../utils/PhoneNormalizer.php';
 
 try {
     // Obtener datos del request
@@ -19,7 +20,10 @@ try {
     $password = password_hash($input['password'], PASSWORD_DEFAULT);
     $name = trim($input['name']);
     $lastName = trim($input['lastName']);
-    $phone = trim($input['phone']);
+    $phone = PhoneNormalizer::normalize($input['phone']);
+    if ($phone === null) {
+        sendJsonResponse(false, 'Teléfono inválido');
+    }
 
     // Validar tipo de usuario (cliente o empresa)
     $tipoUsuario = 'cliente';

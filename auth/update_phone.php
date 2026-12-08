@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/../middleware/SessionAccess.php';
+require_once __DIR__ . '/../utils/PhoneNormalizer.php';
 
 if (Request::method() !== 'POST') {
     header('Allow: POST');
@@ -17,8 +18,9 @@ try {
     if (isset($input['user_id']) && filter_var($input['user_id'], FILTER_VALIDATE_INT) !== (int)$user['id']) {
         sendJsonResponse(false, 'Acceso denegado.', [], 403);
     }
-    $phone = $input['phone'] ?? null;
-    if (!is_string($phone) || !preg_match('/^\+[1-9][0-9]{7,14}$/D', $phone)) {
+    $rawPhone = $input['phone'] ?? null;
+    $phone = is_string($rawPhone) ? PhoneNormalizer::normalize($rawPhone) : null;
+    if ($phone === null || !preg_match('/^\+[1-9][0-9]{7,14}$/D', $phone)) {
         sendJsonResponse(false, 'Ingresa un número de teléfono válido.', [], 400);
     }
     $update = $db->prepare(

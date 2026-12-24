@@ -1,5 +1,9 @@
 /api health.php;
 /api/ health.php;
+/api/auth/apple/challenge auth/apple/challenge.php;
+/api/auth/apple/challenge.php auth/apple/challenge.php;
+/api/auth/apple/callback auth/apple/callback.php;
+/api/auth/apple/callback.php auth/apple/callback.php;
 /api/auth/apple/notifications auth/apple/notifications.php;
 /api/auth/google/client_config auth/google/client_config.php;
 /api/auth/google/client_config.php auth/google/client_config.php;

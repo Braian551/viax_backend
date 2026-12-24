@@ -67,9 +67,9 @@ checkApple($fetches === 1, 'unknown kid refreshes cached keys');
 
 $db = new PDO('pgsql:host=' . getenv('DB_HOST') . ';port=5432;dbname=viax_apple_test', 'postgres', 'test',
     [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-$db->exec('CREATE TABLE usuarios (id BIGINT PRIMARY KEY, apple_id VARCHAR(255), email VARCHAR(254))');
+$db->exec('CREATE TABLE usuarios (id BIGINT PRIMARY KEY, apple_id VARCHAR(255), email VARCHAR(254), mobile_auth_revoked_at TIMESTAMPTZ)');
 $db->exec(file_get_contents(__DIR__ . '/../migrations/072_apple_notification_state.sql'));
-$db->exec("INSERT INTO usuarios VALUES (1, 'fixture.subject', 'fixture@privaterelay.appleid.com')");
+$db->exec("INSERT INTO usuarios (id, apple_id, email) VALUES (1, 'fixture.subject', 'fixture@privaterelay.appleid.com')");
 $store = new AppleNotificationStore($db);
 $event = $verify($sign($claims, $key, 'first'), $keys);
 checkApple($store->apply($event) === 'applied', 'email enabled');

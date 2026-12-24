@@ -1,0 +1,60 @@
+name: Apple notifications tests
+
+on:
+  push:
+    branches: [mac]
+    paths:
+      - 'auth/apple/**'
+      - 'services/AppleNotification*.php'
+      - 'scripts/test_apple_notifications.php'
+      - 'migrations/072_apple_notification_state.sql'
+      - 'core/Auth.php'
+      - 'config/google_oauth.php'
+      - '.github/workflows/apple-notifications-test.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apple-notifications:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: viax_apple_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      VIAX_TEST_APPLE: '1'
+      APP_ENV: development
+      DB_HOST: 127.0.0.1
+      DB_PORT: '5432'
+      DB_NAME: viax_apple_test
+      DB_USER: postgres
+      DB_PASS: test
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: '6379'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: redis, pdo_pgsql, curl, mbstring, openssl
+          tools: composer:v2
+      - run: composer install --no-interaction --prefer-dist
+      - run: php -l auth/apple/notifications.php && php -l scripts/test_apple_notifications.php
+      - run: php scripts/test_apple_notifications.php

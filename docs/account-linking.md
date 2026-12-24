@@ -27,3 +27,9 @@ docker compose -p viax-account-linking-test -f compose.account-linking-test.yml 
 ```
 
 El script crea tablas y requiere una base vacía. No apuntes el proyecto de prueba a una base existente. La suite comprueba el servicio con identidades de prueba; los flujos OAuth reales requieren cuentas de prueba y una aplicación instalada.
+
+## Pendientes antes de producción
+
+El endpoint heredado `auth/check_user.php` permite consultar públicamente la existencia y el tipo de una cuenta. El registro también comunica los duplicados. La protección de los desafíos de vinculación no elimina esta exposición. Antes de habilitar una protección integral contra enumeración, sustituir estas consultas por verificación de propiedad del correo en el servidor y comprobar el impacto en clientes anteriores. No habilitar cambios de producción sin revisar esa compatibilidad.
+
+La autorización de Apple posterior a una revocación requiere un token reciente verificado y un intercambio exitoso del código. Las notificaciones de revocación anteriores a esa autorización se consideran obsoletas. Una notificación de eliminación de la identidad de Apple mantiene el bloqueo.

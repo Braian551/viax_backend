@@ -14,6 +14,15 @@ class SmtpMailProvider implements MailProviderInterface {
         ?string $altBody = null,
         array $attachments = []
     ): bool {
+        // Respeta las preferencias de reenvío comunicadas por Apple.
+        if (str_ends_with(strtolower(trim($toEmail)), '@privaterelay.appleid.com')) {
+            require_once __DIR__ . '/../config/database.php';
+            require_once __DIR__ . '/AppleNotificationStore.php';
+            $store = new AppleNotificationStore((new Database())->getConnection());
+            if (!$store->allowsRelayEmail($toEmail)) {
+                return false;
+            }
+        }
         $smtpHost = env_value('SMTP_HOST', 'smtp.gmail.com');
         $smtpPort = (int) env_value('SMTP_PORT', 587);
         $smtpUser = env_value('SMTP_USER');

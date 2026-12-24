@@ -60,6 +60,21 @@ class Auth
             return null;
         }
 
+        // Las sesiones Apple requieren una vinculación vigente, incluso tras un refresh.
+        if (($decoded['auth_provider'] ?? null) === 'apple') {
+            try {
+                require_once __DIR__ . '/../config/database.php';
+                require_once __DIR__ . '/../services/AppleNotificationStore.php';
+                $store = new AppleNotificationStore((new Database())->getConnection());
+                if (!$store->allowsAppleSession((int)($decoded['user_id'] ?? 0))) {
+                    return null;
+                }
+            } catch (Throwable $error) {
+                error_log('[apple-session] validation unavailable');
+                return null;
+            }
+        }
+
         return $decoded;
     }
 

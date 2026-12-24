@@ -1,5 +1,6 @@
 /api health.php;
 /api/ health.php;
+/api/auth/apple/notifications auth/apple/notifications.php;
 /api/auth/google/client_config auth/google/client_config.php;
 /api/auth/google/client_config.php auth/google/client_config.php;
 /api/auth/login auth/login.php;

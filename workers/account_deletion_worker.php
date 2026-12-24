@@ -9,6 +9,8 @@
  */
 
 require_once __DIR__ . '/../config/app.php';
+require_once __DIR__ . '/../services/AppleNativeIdentity.php';
+require_once __DIR__ . '/../services/MobileSessionStore.php';
 
 const ACCOUNT_DELETION_WORKER_INTERVAL_SEC = 86400;
 
@@ -20,7 +22,7 @@ function anonymizedEmailForUser(int $userId): string
 function processPendingDeletionUsers(PDO $db): int
 {
     $selectStmt = $db->prepare(
-        "SELECT id, email
+        "SELECT id, email, apple_id
          FROM usuarios
          WHERE status IN ('inactive', 'pending_deletion')
            AND deletion_scheduled_at IS NOT NULL
@@ -62,6 +64,12 @@ function processPendingDeletionUsers(PDO $db): int
                 // Tabla opcional en ambientes desfasados.
             }
 
+            if (!empty($row['apple_id'])) {
+                // La eliminación no depende de la disponibilidad de Apple. Reintentar la revocación.
+                $db->prepare('UPDATE apple_auth_credentials SET revoke_pending = TRUE WHERE user_id = ?')
+                    ->execute([$userId]);
+            }
+
             $anonEmail = anonymizedEmailForUser($userId);
             $anonName = 'Cuenta eliminada';
             $anonLastName = 'Viax';
@@ -74,6 +82,7 @@ function processPendingDeletionUsers(PDO $db): int
                      nombre = ?,
                      apellido = ?,
                      email = ?,
+                     apple_id = NULL,
                      telefono = NULL,
                      foto_perfil = NULL,
                      hash_contrasena = ?,
@@ -97,6 +106,21 @@ function processPendingDeletionUsers(PDO $db): int
     return $processed;
 }
 
+function processAppleRevocations(PDO $db): void
+{
+    $rows = $db->query('SELECT user_id, encrypted_refresh_token FROM apple_auth_credentials
+        WHERE revoke_pending = TRUE ORDER BY updated_at LIMIT 50')->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($rows as $row) {
+        try {
+            AppleNativeIdentity::revoke($row['encrypted_refresh_token']);
+            $db->prepare('DELETE FROM apple_auth_credentials WHERE user_id = ? AND revoke_pending = TRUE
+                AND encrypted_refresh_token = ?')->execute([$row['user_id'], $row['encrypted_refresh_token']]);
+        } catch (Throwable $error) {
+            error_log('[apple-revocation] retry required for user ' . (int)$row['user_id']);
+        }
+    }
+}
+
 function runAccountDeletionWorker(): void
 {
     $db = (new Database())->getConnection();
@@ -106,6 +130,8 @@ function runAccountDeletionWorker(): void
 
         try {
             $processedCount = processPendingDeletionUsers($db);
+            processAppleRevocations($db);
+            MobileSessionStore::cleanupRetryResponses($db);
             $elapsedMs = (int)round((microtime(true) - $startedAt) * 1000);
 
             $redis = Cache::redis();

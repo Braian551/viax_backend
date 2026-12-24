@@ -10,12 +10,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
 try {
     $input = getJsonInput();
     $refreshToken = trim((string)($input['refresh_token'] ?? ''));
+    $requestId = $input['request_id'] ?? null;
 
-    if ($refreshToken === '') {
+    if ($refreshToken === '' || ($requestId !== null &&
+        (!is_string($requestId) || !preg_match('/^[a-f0-9]{64}$/D', $requestId)))) {
         sendJsonResponse(false, 'refresh_token es requerido', [], 400, 'VALIDATION_ERROR');
     }
 
-    $rotated = Auth::refreshSession($refreshToken);
+    $rotated = Auth::refreshSession($refreshToken, $requestId);
     if (!is_array($rotated)) {
         sendJsonResponse(false, 'Refresh token invalido o expirado', [], 401, 'INVALID_REFRESH_TOKEN');
     }

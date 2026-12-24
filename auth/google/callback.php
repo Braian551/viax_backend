@@ -39,12 +39,13 @@ try {
     $access = Auth::generateAccessToken();
     $refresh = Auth::generateRefreshToken();
     $ttl = max(60, (int)env_value('AUTH_ACCESS_TOKEN_TTL', 3600));
-    if (!Auth::putSessionInCache($access, [
+    if (!Auth::issueMobileSession($access, [
         'user_id' => (int)$user['id'],
         'email' => $user['email'],
         'device_uuid' => $deviceId,
         'status' => $user['status'],
         'user_type' => $user['tipo_usuario'],
+        'auth_provider' => 'google',
         'refresh_token' => $refresh,
     ], $ttl)) {
         sendJsonResponse(false, 'El servicio de sesión no está disponible.', [], 503);

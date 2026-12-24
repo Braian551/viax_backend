@@ -66,7 +66,9 @@ function createAuthMiddleware(redisConfig) {
 
       // Verificar cache local
       const cached = sessionCache.get(token);
-      if (cached && (Date.now() - cached.cachedAt < redisConfig.sessionCacheTTL)) {
+      if (cached && !cached.session.mobile_session_id &&
+          (Date.now() - cached.cachedAt < redisConfig.sessionCacheTTL) &&
+          (!cached.session.expires_at_ms || Date.now() < cached.session.expires_at_ms)) {
         return cached.session;
       }
 
@@ -97,13 +99,20 @@ function createAuthMiddleware(redisConfig) {
           return null;
         }
 
+        if (session.mobile_session_id) {
+          const current = await redis.get(`mobile_session_access:${session.mobile_session_id}`);
+          if (current !== token) return null;
+        }
+
         const hydrated = {
           ...session,
           expires_at_ms: expiresAtMs,
         };
 
         // Guardar en cache local
-        sessionCache.set(token, { session: hydrated, cachedAt: Date.now() });
+        if (!session.mobile_session_id) {
+          sessionCache.set(token, { session: hydrated, cachedAt: Date.now() });
+        }
 
         return hydrated;
       } catch (err) {

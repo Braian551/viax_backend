@@ -189,7 +189,7 @@ try {
     $accessToken = Auth::generateAccessToken();
     $refreshToken = Auth::generateRefreshToken();
     $accessTtl = (int)env_value('AUTH_ACCESS_TOKEN_TTL', 3600);
-    $sessionSaved = Auth::putSessionInCache($accessToken, [
+    $sessionSaved = Auth::issueMobileSession($accessToken, [
         'user_id' => (int)$user['id'],
         'email' => $user['email'] ?? null,
         'device_uuid' => $deviceUuid,
@@ -203,7 +203,7 @@ try {
         $authData['refresh_token'] = $refreshToken;
         $authData['expires_in'] = $accessTtl;
     } else {
-        error_log('login.php warning: no se pudo guardar la sesion Redis para WebSocket');
+        sendJsonResponse(false, 'El servicio de sesión no está disponible.', [], 503, 'SESSION_UNAVAILABLE');
     }
 
     sendJsonResponse(true, 'Login exitoso', $authData);

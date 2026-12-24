@@ -42,7 +42,8 @@ foreach (AppleNotificationVerifier::TYPES as $type) {
 $withoutExpiry = $claims; unset($withoutExpiry['exp']);
 $withoutExpiry['events'] = json_encode($withoutExpiry['events']);
 checkApple($verify($sign($withoutExpiry, $key, 'first'), $keys)['type'] === 'email-enabled', 'Apple sample without exp and JSON events');
-foreach (['audience' => ['aud' => 'other'], 'issuer' => ['iss' => 'https://invalid.example'],
+foreach (['audience' => ['aud' => 'other'], 'obsolete iOS audience' => ['aud' => 'com.viax.app'],
+    'issuer' => ['iss' => 'https://invalid.example'],
     'expired' => ['exp' => $now - 60], 'old' => ['iat' => $now - 604900],
     'future' => ['iat' => $now + 600], 'missing jti' => ['jti' => '']] as $name => $override) {
     rejectsApple(static fn () => $verify($sign(array_replace($claims, $override), $key, 'first'), $keys), $name);

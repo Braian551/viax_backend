@@ -66,6 +66,20 @@ class Auth
             if (!is_string($current) || !hash_equals($current, $token)) return null;
         }
 
+        // Las sesiones móviles anteriores a 074 también respetan una revocación posterior.
+        if (empty($decoded['mobile_session_id']) && empty($decoded['web_only']) && !empty($decoded['user_id'])) {
+            try {
+                require_once __DIR__ . '/../config/database.php';
+                $db = (new Database())->getConnection();
+                $q = $db->prepare('SELECT EXTRACT(EPOCH FROM mobile_auth_revoked_at) FROM usuarios WHERE id = ?');
+                $q->execute([(int)$decoded['user_id']]);
+                $revokedAt = (float)($q->fetchColumn() ?: 0);
+                if ($revokedAt > 0 && (int)($decoded['issued_at'] ?? 0) <= $revokedAt) return null;
+            } catch (Throwable $error) {
+                return null;
+            }
+        }
+
         // Las sesiones Apple requieren una vinculación vigente, incluso tras un refresh.
         if (($decoded['auth_provider'] ?? null) === 'apple') {
             try {

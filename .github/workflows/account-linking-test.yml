@@ -1,0 +1,55 @@
+name: Account linking tests
+on:
+  push:
+    branches: [mac, 'feat/account-linking']
+  pull_request:
+    paths:
+      - 'auth/**'
+      - 'services/**'
+      - 'migrations/075*'
+      - 'scripts/test_account_linking.php'
+      - '.github/workflows/account-linking-test.yml'
+permissions:
+  contents: read
+jobs:
+  linking:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: viax_link_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d viax_link_test"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      VIAX_TEST_LINKING: '1'
+      VIAX_TEST_CONTAINER: '1'
+      DB_HOST: 127.0.0.1
+      DB_NAME: viax_link_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_pgsql, redis, openssl, mbstring, curl
+          coverage: none
+          tools: composer:v2
+      - run: composer install --no-interaction --no-scripts --prefer-dist
+      - run: php scripts/test_account_linking.php
+      - run: php scripts/test_google_web_identity.php
+      - run: php scripts/test_apple_native_identity.php
+        env:
+          APP_ENV: test
+          VIAX_TEST_APPLE: '1'
+          DB_NAME: viax_apple_test
+          REDIS_HOST: 127.0.0.1
+          REDIS_PORT: '6379'

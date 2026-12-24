@@ -24,10 +24,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit;
 }
 
-require_once '../config/database.php';
-require_once 'services/AuthService.php';
-require_once '../services/EmailService.php';
-require_once '../core/TestBypass.php';
+require_once __DIR__ . '/../config/app.php';
+require_once __DIR__ . '/../middleware/SessionAccess.php';
+require_once __DIR__ . '/services/AuthService.php';
+require_once __DIR__ . '/../services/EmailService.php';
+require_once __DIR__ . '/../core/TestBypass.php';
 
 function generateVerificationCode(): string {
     return strval(random_int(1000, 9999));
@@ -80,6 +81,15 @@ try {
         throw new Exception("ID de usuario requerido");
     }
     
+    // El identificador enviado por el cliente nunca autoriza cambios de contraseña.
+    $sessionUser = SessionAccess::requireUser($db);
+    if ((int)$userId !== (int)$sessionUser['id']) {
+        sendJsonResponse(false, 'Acceso denegado.', [], 403);
+    }
+    if (!Cache::redis() || !RateLimiter::check((string)$userId, 12, 600, 'password_change')) {
+        sendJsonResponse(false, 'Demasiados intentos. Intenta más tarde.', [], 429);
+    }
+
     // Determine action
     $action = $input['action'] ?? 'check_status';
     
@@ -136,6 +146,9 @@ try {
             break;
 
         case 'change_password_with_code':
+            if (!$authService->checkPasswordStatus($userId)['has_password']) {
+                sendJsonResponse(false, 'Configura el correo desde Métodos de acceso.', [], 409, 'REAUTH_REQUIRED');
+            }
             $currentPassword = $input['current_password'] ?? null;
             $newPassword = $input['new_password'] ?? null;
             $verificationCode = $input['verification_code'] ?? null;
@@ -187,21 +200,9 @@ try {
             break;
             
         case 'set_password':
-            // For OAuth users setting password for first time
-            $newPassword = $input['new_password'] ?? null;
-            
-            if (empty($newPassword)) {
-                throw new Exception("Nueva contraseña requerida");
-            }
-            
-            $authService->setPassword($userId, $newPassword);
-            
-            echo json_encode([
-                'success' => true,
-                'message' => 'Contraseña establecida exitosamente'
-            ]);
+            sendJsonResponse(false, 'Verifica tu identidad y correo desde Métodos de acceso.', [], 409, 'REAUTH_REQUIRED');
             break;
-            
+
         default:
             throw new Exception("Acción no válida: $action");
     }

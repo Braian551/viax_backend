@@ -4,6 +4,7 @@ require_once __DIR__ . '/../../middleware/SessionAccess.php';
 require_once __DIR__ . '/../../services/AppleNativeIdentity.php';
 require_once __DIR__ . '/../../services/AppleNativeAccounts.php';
 require_once __DIR__ . '/../../services/AppleNotificationStore.php';
+require_once __DIR__ . '/../../services/AccountLinking.php';
 
 header('Cache-Control: no-store');
 if (Request::method() !== 'POST') {
@@ -27,22 +28,19 @@ if (!in_array($intent, ['login', 'link'], true) || !is_string($token) || strlen(
 try {
     $db = (new Database())->getConnection();
     $linkUser = null;
+    // Las vinculaciones nuevas requieren una verificación explícita en methods.php.
     if ($intent === 'link') {
-        $user = SessionAccess::requireUser($db);
-        $session = Auth::getSessionFromCache(Auth::bearerToken() ?? '');
-        if (!$session || isset($session['rotated_at']) || (int)($session['issued_at'] ?? 0) < time() - 600) {
-            sendJsonResponse(false, 'Vuelve a iniciar sesión antes de vincular Apple.', [], 401);
-        }
-        $linkUser = (int)$user['id'];
+        sendJsonResponse(false, 'Verifica tu identidad desde Métodos de acceso.', [], 409, 'REAUTH_REQUIRED');
     }
     $nonce = AppleNativeIdentity::consume($challenge, $intent, $linkUser);
     $claims = AppleNativeIdentity::verify($token, $nonce);
     $refresh = AppleNativeIdentity::exchange($code, $claims);
     $name = is_array($input['name'] ?? null) ? $input['name'] : [];
-    [$user, $new] = AppleNativeAccounts::resolve($db, $claims, $refresh, $name, $linkUser);
-    if ($intent === 'link') {
-        sendJsonResponse(true, 'Cuenta de Apple vinculada.');
+    $collision = AccountLinking::collision($db, 'apple', $claims, $refresh);
+    if ($collision) {
+        sendJsonResponse(false, 'Verifica tu cuenta para vincular Apple.', $collision, 409, 'LINK_REQUIRED');
     }
+    [$user, $new] = AppleNativeAccounts::resolve($db, $claims, $refresh, $name, $linkUser);
     $access = Auth::generateAccessToken();
     $refreshToken = Auth::generateRefreshToken();
     $ttl = max(60, (int)env_value('AUTH_ACCESS_TOKEN_TTL', 3600));

@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/../../services/GoogleWebIdentity.php';
 require_once __DIR__ . '/../../services/GoogleWebAccounts.php';
+require_once __DIR__ . '/../../services/AccountLinking.php';
 
 header('Cache-Control: no-store');
 if (Request::method() !== 'POST') {
@@ -35,7 +36,15 @@ try {
     } catch (UnexpectedValueException | InvalidArgumentException | DomainException $error) {
         sendJsonResponse(false, 'El ID token de Google es inválido o venció.', [], 401, 'INVALID_GOOGLE_TOKEN');
     }
-    $user = GoogleWebAccounts::resolve((new Database())->getConnection(), $claims, false);
+    $db = (new Database())->getConnection();
+    $collision = AccountLinking::collision($db, 'google', $claims);
+    if ($collision) {
+        sendJsonResponse(false, 'Verifica tu cuenta para vincular Google.', $collision, 409, 'LINK_REQUIRED');
+    }
+    $existing = $db->prepare('SELECT 1 FROM usuarios WHERE google_id = ?');
+    $existing->execute([$claims['sub']]);
+    $new = $existing->fetchColumn() === false;
+    $user = GoogleWebAccounts::resolve($db, $claims, true);
     $access = Auth::generateAccessToken();
     $refresh = Auth::generateRefreshToken();
     $ttl = max(60, (int)env_value('AUTH_ACCESS_TOKEN_TTL', 3600));
@@ -56,7 +65,7 @@ try {
         'access_token' => $access,
         'refresh_token' => $refresh,
         'expires_in' => $ttl,
-        'is_new_user' => false,
+        'is_new_user' => $new,
         'requires_phone' => empty($user['telefono']),
     ]);
 } catch (DomainException $error) {

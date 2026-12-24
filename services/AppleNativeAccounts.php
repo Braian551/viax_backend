@@ -44,8 +44,8 @@ final class AppleNativeAccounts
                     throw new DomainException('Ya existe una cuenta con ese correo. Entra con tu método habitual y vincula Apple desde tu perfil.');
                 }
                 $insert = $db->prepare("INSERT INTO usuarios
-                    (uuid, nombre, apellido, email, hash_contrasena, apple_id, tipo_usuario, es_verificado, auth_provider)
-                    VALUES (gen_random_uuid()::text, ?, ?, ?, ?, ?, 'cliente', 1, 'apple')
+                    (uuid, nombre, apellido, email, hash_contrasena, apple_id, tipo_usuario, es_verificado, auth_provider, password_enabled)
+                    VALUES (gen_random_uuid()::text, ?, ?, ?, ?, ?, 'cliente', 1, 'apple', FALSE)
                     ON CONFLICT DO NOTHING RETURNING " . self::PROFILE);
                 $insert->execute([self::name($name['given'] ?? null, 'Usuario'), self::name($name['family'] ?? null, ''),
                     $email, password_hash(bin2hex(random_bytes(32)), PASSWORD_DEFAULT), $subject]);

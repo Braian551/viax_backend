@@ -1,5 +1,9 @@
 /api health.php;
 /api/ health.php;
+/api/auth/password_reset auth/password_reset.php;
+/api/auth/password_reset.php auth/password_reset.php;
+/api/auth/methods auth/methods.php;
+/api/auth/methods.php auth/methods.php;
 /api/auth/apple/challenge auth/apple/challenge.php;
 /api/auth/apple/challenge.php auth/apple/challenge.php;
 /api/auth/apple/callback auth/apple/callback.php;

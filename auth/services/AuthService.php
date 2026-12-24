@@ -25,7 +25,7 @@ class AuthService {
      */
     public function checkPasswordStatus($userId) {
         $stmt = $this->db->prepare("
-            SELECT hash_contrasena, 
+            SELECT hash_contrasena, password_enabled,
                    CASE 
                        WHEN google_id IS NOT NULL THEN 'google'
                        ELSE 'email'
@@ -41,7 +41,7 @@ class AuthService {
         }
         
         return [
-            'has_password' => !empty($user['hash_contrasena']),
+            'has_password' => in_array($user['password_enabled'], [true, 1, '1', 't'], true),
             'auth_provider' => $user['auth_provider']
         ];
     }
@@ -107,7 +107,7 @@ class AuthService {
         require_once __DIR__ . '/../../services/MobileSessionStore.php';
         $this->db->beginTransaction();
         try {
-            $stmt = $this->db->prepare('UPDATE usuarios SET hash_contrasena = ?, fecha_actualizacion = NOW() WHERE id = ?');
+            $stmt = $this->db->prepare('UPDATE usuarios SET hash_contrasena = ?, password_enabled = TRUE, fecha_actualizacion = NOW() WHERE id = ?');
             $stmt->execute([$hash, $userId]);
             if ($stmt->rowCount() !== 1) throw new RuntimeException('Usuario no encontrado');
             // Un cambio de contraseña invalida las sesiones móviles anteriores.

@@ -18,13 +18,7 @@ if (!in_array($intent, ['login', 'link'], true)) {
 }
 $userId = null;
 if ($intent === 'link') {
-    $db = (new Database())->getConnection();
-    $user = SessionAccess::requireUser($db);
-    $session = Auth::getSessionFromCache(Auth::bearerToken() ?? '');
-    if (!$session || isset($session['rotated_at']) || (int)($session['issued_at'] ?? 0) < time() - 600) {
-        sendJsonResponse(false, 'Vuelve a iniciar sesión antes de vincular Apple.', [], 401);
-    }
-    $userId = (int)$user['id'];
+    sendJsonResponse(false, 'Verifica tu identidad desde Métodos de acceso.', [], 409, 'REAUTH_REQUIRED');
 }
 try {
     sendJsonResponse(true, 'Solicitud preparada.', AppleNativeIdentity::challenge($intent, $userId));

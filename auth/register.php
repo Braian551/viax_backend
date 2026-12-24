@@ -16,7 +16,7 @@ try {
         }
     }
 
-    $email = filter_var($input['email'], FILTER_VALIDATE_EMAIL);
+    $email = is_string($input['email']) ? filter_var(strtolower(trim($input['email'])), FILTER_VALIDATE_EMAIL) : false;
     $password = password_hash($input['password'], PASSWORD_DEFAULT);
     $name = trim($input['name']);
     $lastName = trim($input['lastName']);
@@ -65,7 +65,7 @@ try {
     $db = $database->getConnection();
 
     // Verificar si el usuario ya existe
-    $query = "SELECT id FROM usuarios WHERE email = ? OR telefono = ?";
+    $query = "SELECT id FROM usuarios WHERE lower(email) = ? OR telefono = ?";
     $stmt = $db->prepare($query);
     $stmt->execute([$email, $phone]);
 

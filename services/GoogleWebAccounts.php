@@ -11,10 +11,6 @@ final class GoogleWebAccounts
         $lookup->execute([$verified['sub']]);
         $user = $lookup->fetch(PDO::FETCH_ASSOC);
         if ($user) {
-            // The initial bindings predate the strict Web verification. Check their original email too.
-            if (strtolower($user['email']) !== $email) {
-                throw new DomainException('Identidad de Google distinta a la vinculada.');
-            }
             if ($user['status'] !== 'active' || (int)$user['es_activo'] !== 1) {
                 throw new DomainException('Tu cuenta no está activa.');
             }
@@ -42,8 +38,8 @@ final class GoogleWebAccounts
         }
 
         $insert = $db->prepare(
-            "INSERT INTO usuarios (uuid, nombre, apellido, email, hash_contrasena, google_id, tipo_usuario, es_verificado, auth_provider)
-             VALUES (gen_random_uuid()::text, :first_name, :last_name, :email, :password, :subject, 'cliente', 1, 'google')
+            "INSERT INTO usuarios (uuid, nombre, apellido, email, hash_contrasena, google_id, tipo_usuario, es_verificado, auth_provider, password_enabled)
+             VALUES (gen_random_uuid()::text, :first_name, :last_name, :email, :password, :subject, 'cliente', 1, 'google', FALSE)
              ON CONFLICT DO NOTHING RETURNING " . self::PROFILE
         );
         $insert->execute([

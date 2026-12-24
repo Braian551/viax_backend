@@ -13,7 +13,9 @@ try {
         unset($input['device_uuid']);
     }
 
-    if (empty($input['email']) || empty($input['password'])) {
+    if (!is_string($input['email'] ?? null) || !is_string($input['password'] ?? null)
+        || $input['email'] === '' || $input['password'] === '' || strlen($input['email']) > 254
+        || strlen($input['password']) > 4096) {
         sendJsonResponse(false, 'Email y password son requeridos', [], 400, 'VALIDATION_ERROR');
     }
 
@@ -21,22 +23,23 @@ try {
 
     $email = trim(strtolower($input['email']));
     $password = $input['password'];
+    if (!Cache::redis() || !RateLimiter::check($_SERVER['REMOTE_ADDR'] ?? 'unknown', 60, 600, 'password_login_ip')
+        || !RateLimiter::check(hash('sha256', $email), 30, 900, 'password_login_account')) {
+        sendJsonResponse(false, 'Intenta nuevamente más tarde.', [], 429, 'RATE_LIMITED');
+    }
 
     $database = new Database();
     $db = $database->getConnection();
 
-    $query = "SELECT id, uuid, nombre, apellido, email, telefono, tipo_usuario, empresa_id, hash_contrasena, status, deletion_scheduled_at FROM usuarios WHERE LOWER(email) = ? LIMIT 1";
+    $query = "SELECT id, uuid, nombre, apellido, email, telefono, tipo_usuario, empresa_id, hash_contrasena, password_enabled, status, deletion_scheduled_at FROM usuarios WHERE LOWER(email) = ? LIMIT 1";
     $stmt = $db->prepare($query);
     $stmt->execute([$email]);
     $user = $stmt->fetch(PDO::FETCH_ASSOC);
 
     if (!$user) {
-        if ($web) {
-            // Keep the same response and perform a password check even for unknown accounts.
-            password_verify($password, '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2uheWG/igi.');
-            sendJsonResponse(false, 'Correo o contraseña incorrectos.', [], 401, 'INVALID_CREDENTIALS');
-        }
-        sendJsonResponse(false, 'Usuario no encontrado');
+        // El mismo mensaje y una verificación de hash reducen la enumeración.
+        password_verify($password, '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2uheWG/igi.');
+        sendJsonResponse(false, 'Correo o contraseña incorrectos.', [], 401, 'INVALID_CREDENTIALS');
     }
 
     // Device security handling (lazy ensure table exists)
@@ -78,15 +81,14 @@ try {
 
         // Verificar si está bloqueado
         if (!empty($device['locked_until']) && strtotime($device['locked_until']) > time()) {
-            sendJsonResponse(false, 'Dispositivo bloqueado temporalmente', [
-                'too_many_attempts' => true,
-                'locked_until' => $device['locked_until']
-            ], 429, 'DEVICE_LOCKED');
+            sendJsonResponse(false, 'Correo o contraseña incorrectos.', [], 401, 'INVALID_CREDENTIALS');
         }
     }
 
     // Verificar contraseña
-    if (!password_verify($password, $user['hash_contrasena'])) {
+    $passwordEnabled = in_array($user['password_enabled'], [true, 1, '1', 't'], true);
+    $hash = $passwordEnabled ? $user['hash_contrasena'] : '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2uheWG/igi.';
+    if (!password_verify($password, $hash) || !$passwordEnabled) {
         if ($web) {
             sendJsonResponse(false, 'Correo o contraseña incorrectos.', [], 401, 'INVALID_CREDENTIALS');
         }
@@ -103,12 +105,9 @@ try {
                 $upd = $db->prepare('UPDATE user_devices SET fail_attempts = ? WHERE id = ?');
                 $upd->execute([$failAttempts, $device['id']]);
             }
-            sendJsonResponse(false, 'Contraseña incorrecta', [
-                'fail_attempts' => $failAttempts,
-                'too_many_attempts' => $lockApplied
-            ], 401, 'INVALID_CREDENTIALS');
+            sendJsonResponse(false, 'Correo o contraseña incorrectos.', [], 401, 'INVALID_CREDENTIALS');
         }
-        sendJsonResponse(false, 'Contraseña incorrecta', [], 401, 'INVALID_CREDENTIALS');
+        sendJsonResponse(false, 'Correo o contraseña incorrectos.', [], 401, 'INVALID_CREDENTIALS');
     }
 
     $statusRaw = strtolower((string)($user['status'] ?? 'active'));
@@ -130,7 +129,7 @@ try {
     }
 
     // No devolver hash
-    unset($user['hash_contrasena']);
+    unset($user['hash_contrasena'], $user['password_enabled']);
 
     // ========== EMPRESA STATUS CHECK ==========
     // If user is empresa type, check if empresa is approved

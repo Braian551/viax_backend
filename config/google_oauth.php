@@ -23,6 +23,7 @@ return [
     // URLs de OAuth
     // Android OAuth clients for the signing certificates of com.viax.app.
     'android_client_ids' => [
+        '879318355876-09fh7dq4nqu2m9g5s5vjkm1q763gckci.apps.googleusercontent.com', // Debug de la Mac
         '879318355876-3i0kutlui3r7oj9kil1o4jooa9dfhpf3.apps.googleusercontent.com',
         '879318355876-d1kb045o064fn91pj5l7jhet64kp0stg.apps.googleusercontent.com',
         '879318355876-h1388rjiv72j80efn4gheld0goqmvn2g.apps.googleusercontent.com',

@@ -27,11 +27,11 @@ $db->exec("CREATE TABLE usuarios (
     empresa_id BIGINT, foto_perfil TEXT, es_verificado INTEGER DEFAULT 1, status TEXT DEFAULT 'active',
     es_activo INTEGER DEFAULT 1, hash_contrasena TEXT NOT NULL, auth_provider TEXT DEFAULT 'email',
     google_id VARCHAR(255), apple_id VARCHAR(255), mobile_auth_revoked_at TIMESTAMPTZ);
-    CREATE TABLE apple_notification_state (subject_hash CHAR(64) PRIMARY KEY, consent_state TEXT DEFAULT 'unknown');
     CREATE TABLE apple_auth_credentials (user_id BIGINT PRIMARY KEY, encrypted_refresh_token TEXT NOT NULL,
         revoke_pending BOOLEAN DEFAULT FALSE, updated_at TIMESTAMPTZ DEFAULT NOW());
     CREATE TABLE mobile_auth_sessions (id BIGSERIAL PRIMARY KEY, user_id BIGINT, revoked_at TIMESTAMPTZ,
         previous_response TEXT, previous_valid_until TIMESTAMPTZ)");
+$db->exec(file_get_contents(__DIR__ . '/../migrations/072_apple_notification_state.sql'));
 $db->exec(file_get_contents(__DIR__ . '/../migrations/075_account_linking.sql'));
 
 function checkLink(bool $condition, string $name): void {
@@ -101,4 +101,26 @@ $begin = AccountLinking::beginEmail($db, $other);
 checkLink($begin['methods']['google'] && !$begin['methods']['email'], 'correo verificado requiere proveedor previo');
 denied(fn () => AccountLinking::authorize($db, $begin['challenge'], null, 'email',
     ['password' => 'anything', 'new_password' => 'new-password']), 'correo sin proveedor');
+// La prueba de consentimiento usa únicamente identidades de prueba ya verificadas.
+$subject = 'apple.subject';
+$db->beginTransaction();
+AppleConsent::revoke($db, $subject);
+$db->commit();
+$db->beginTransaction();
+denied(fn () => AppleConsent::accept($db, $subject, time() - 1), 'consentimiento anterior a revocación');
+$db->rollBack();
+$db->prepare('UPDATE apple_notification_state SET consent_event_time = ? WHERE subject_hash = ?')
+    ->execute([time() - 10, hash('sha256', $subject)]);
+$db->beginTransaction();
+AppleConsent::accept($db, $subject, time());
+$db->commit();
+require_once __DIR__ . '/../services/AppleNotificationStore.php';
+$store = new AppleNotificationStore($db);
+checkLink($store->apply(['sub' => $subject, 'jti' => 'old-revocation', 'type' => 'consent-revoked',
+    'time' => time() - 5, 'email_hash' => null]) === 'stale', 'notificación anterior a nueva autorización');
+$db->prepare("UPDATE apple_notification_state SET consent_state = 'deleted' WHERE subject_hash = ?")
+    ->execute([hash('sha256', $subject)]);
+$db->beginTransaction();
+denied(fn () => AppleConsent::accept($db, $subject, time()), 'identidad eliminada');
+$db->rollBack();
 echo "ACCOUNT_LINKING_TESTS_OK\n";

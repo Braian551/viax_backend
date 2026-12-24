@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS account_link_challenges (
     provider VARCHAR(12) CHECK (provider IN ('google', 'apple')),
     subject VARCHAR(255),
     encrypted_refresh TEXT,
+    provider_issued_at BIGINT,
     nonce CHAR(64),
     nonce_purpose VARCHAR(12),
     verified_at TIMESTAMPTZ,

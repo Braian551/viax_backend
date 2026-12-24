@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/AppleConsent.php';
+
 /**
  * Vinculación por identidad verificada. Los desafíos se guardan por hash y se
  * consumen dentro de la misma transacción que modifica la cuenta.
@@ -51,15 +53,15 @@ final class AccountLinking
         return hash('sha256', $token);
     }
 
-    private static function create(PDO $db, int $id, string $purpose, ?string $provider, ?string $subject, ?string $refresh): string
+    private static function create(PDO $db, int $id, string $purpose, ?string $provider, ?string $subject, ?string $refresh, ?int $issuedAt = null): string
     {
         $db->exec("DELETE FROM account_link_challenges WHERE token_hash IN
             (SELECT token_hash FROM account_link_challenges WHERE expires_at < NOW() LIMIT 100)");
         $token = bin2hex(random_bytes(32));
         $db->prepare("INSERT INTO account_link_challenges
-            (token_hash, user_id, purpose, provider, subject, encrypted_refresh, expires_at)
-            VALUES (?, ?, ?, ?, ?, ?, NOW() + INTERVAL '5 minutes')")
-            ->execute([self::hash($token), $id, $purpose, $provider, $subject, $refresh]);
+            (token_hash, user_id, purpose, provider, subject, encrypted_refresh, provider_issued_at, expires_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, NOW() + INTERVAL '5 minutes')")
+            ->execute([self::hash($token), $id, $purpose, $provider, $subject, $refresh, $issuedAt]);
         return $token;
     }
 
@@ -80,7 +82,7 @@ final class AccountLinking
         $user = self::row($db, (int)$ids[0]);
         $methods = self::methods($user);
         if (!in_array(true, $methods, true)) throw new DomainException('No hay un método disponible para verificar esta cuenta.');
-        return ['challenge' => self::create($db, (int)$user['id'], 'login', $provider, $claims['sub'], $refresh),
+        return ['challenge' => self::create($db, (int)$user['id'], 'login', $provider, $claims['sub'], $refresh, $provider === 'apple' ? ($claims['iat'] ?? null) : null),
             'provider' => $provider, 'methods' => $methods];
     }
 
@@ -182,7 +184,7 @@ final class AccountLinking
         }
     }
 
-    private static function attach(PDO $db, array $user, string $provider, string $subject, ?string $refresh): void
+    private static function attach(PDO $db, array $user, string $provider, string $subject, ?string $refresh, ?int $issuedAt = null): void
     {
         $column = self::COLUMNS[$provider] ?? null;
         if (!$column || $subject === '') throw new DomainException('Proveedor inválido.');
@@ -195,11 +197,7 @@ final class AccountLinking
         if ($q->fetchColumn() !== false) throw new DomainException('Este método pertenece a otra cuenta.');
         if ($provider === 'apple') {
             if (!$refresh) throw new DomainException('La autorización de Apple no está disponible.');
-            $hash = hash('sha256', $subject);
-            $db->prepare('INSERT INTO apple_notification_state (subject_hash) VALUES (?) ON CONFLICT DO NOTHING')->execute([$hash]);
-            $q = $db->prepare('SELECT consent_state FROM apple_notification_state WHERE subject_hash = ? FOR UPDATE');
-            $q->execute([$hash]);
-            if ($q->fetchColumn() !== 'unknown') throw new DomainException('La autorización de Apple ya no está activa.');
+            AppleConsent::accept($db, $subject, $issuedAt);
             $q = $db->prepare('INSERT INTO apple_auth_credentials (user_id, encrypted_refresh_token) VALUES (?, ?)
                 ON CONFLICT (user_id) DO UPDATE SET encrypted_refresh_token = EXCLUDED.encrypted_refresh_token,
                 updated_at = NOW() WHERE apple_auth_credentials.revoke_pending = false');
@@ -242,7 +240,7 @@ final class AccountLinking
                 $db->commit();
                 return null;
             }
-            self::attach($db, $user, $c['provider'], $c['subject'], $c['encrypted_refresh']);
+            self::attach($db, $user, $c['provider'], $c['subject'], $c['encrypted_refresh'], isset($c['provider_issued_at']) ? (int)$c['provider_issued_at'] : null);
             $db->prepare('DELETE FROM account_link_challenges WHERE token_hash = ?')->execute([self::hash($token)]);
             $db->commit();
             unset($user['hash_contrasena'], $user['password_enabled'], $user['google_id'], $user['apple_id'], $user['status'], $user['es_activo'], $user['apple_usable']);
@@ -323,7 +321,7 @@ final class AccountLinking
                 $nonce = $c['nonce_purpose'] === 'link' ? $c['nonce'] : null;
                 $claims = self::identity($method, $proof, $nonce);
                 $refresh = $method === 'apple' ? AppleNativeIdentity::exchange((string)($proof['authorization_code'] ?? ''), $claims) : null;
-                self::attach($db, $user, $method, $claims['sub'], $refresh);
+                self::attach($db, $user, $method, $claims['sub'], $refresh, $method === 'apple' ? $claims['iat'] : null);
             } elseif ($action === 'unlink' && isset($methods[$method])
                 && ($methods[$method] || ($method === 'apple' && !empty($user['apple_id'])))) {
                 $remaining = $methods;
@@ -340,6 +338,7 @@ final class AccountLinking
                     AppleNativeIdentity::revoke($refresh);
                 }
                 if ($method === 'apple') {
+                    AppleConsent::revoke($db, $user['apple_id']);
                     // Una revocación ya notificada no necesita repetirse en Apple.
                     $db->prepare('DELETE FROM apple_auth_credentials WHERE user_id = ?')->execute([$id]);
                 }

@@ -47,7 +47,8 @@ final class AppleNotificationStore
                 $state['consent_state'] = 'deleted';
                 $state['consent_event_time'] = max($time, (int)$state['consent_event_time']);
                 $outcome = 'applied';
-            } elseif ($type === 'consent-revoked' && $state['consent_state'] === 'unknown') {
+            } elseif ($type === 'consent-revoked' && $state['consent_state'] === 'unknown'
+                && $time >= (int)$state['consent_event_time']) {
                 $state['consent_state'] = 'revoked';
                 $state['consent_event_time'] = $time;
                 $outcome = 'applied';

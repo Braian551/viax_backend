@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/AppleConsent.php';
+
 final class AppleNativeAccounts
 {
     private const PROFILE = 'id, uuid, nombre, apellido, email, telefono, tipo_usuario, empresa_id, foto_perfil, es_verificado, status, es_activo';
@@ -10,13 +12,7 @@ final class AppleNativeAccounts
         $hash = hash('sha256', $subject);
         $db->beginTransaction();
         try {
-            // El mismo bloqueo lo usa el receptor de notificaciones de Apple.
-            $db->prepare('INSERT INTO apple_notification_state (subject_hash) VALUES (?) ON CONFLICT DO NOTHING')->execute([$hash]);
-            $state = $db->prepare('SELECT consent_state FROM apple_notification_state WHERE subject_hash = ? FOR UPDATE');
-            $state->execute([$hash]);
-            if ($state->fetchColumn() !== 'unknown') {
-                throw new DomainException('La autorización de Apple ya no está activa.');
-            }
+            AppleConsent::accept($db, $subject, $claims['iat'] ?? null);
             $lookup = $db->prepare('SELECT ' . self::PROFILE . ' FROM usuarios WHERE apple_id = ? FOR UPDATE');
             $lookup->execute([$subject]);
             $user = $lookup->fetch(PDO::FETCH_ASSOC);

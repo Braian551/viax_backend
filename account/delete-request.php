@@ -99,8 +99,8 @@ try {
         sendJsonResponse(false, 'Acción no soportada.', [], 400, 'INVALID_ACTION');
     }
 
-    $allowTestCode = filter_var((string)env_value('ACCOUNT_DELETION_ALLOW_TEST_CODE', '1'), FILTER_VALIDATE_BOOLEAN);
-    $testCode = trim((string)env_value('ACCOUNT_DELETION_TEST_CODE', '8052'));
+    $allowTestCode = env_value('APP_ENV', 'production') === 'test' && filter_var((string)env_value('ACCOUNT_DELETION_ALLOW_TEST_CODE', '0'), FILTER_VALIDATE_BOOLEAN);
+    $testCode = trim((string)env_value('ACCOUNT_DELETION_TEST_CODE', ''));
     $isTestBypass = $allowTestCode && $testCode !== '' && hash_equals($testCode, $verificationCode);
 
     if (!$isTestBypass && !preg_match('/^\d{4}$/', $verificationCode)) {

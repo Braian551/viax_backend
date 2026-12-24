@@ -25,12 +25,12 @@ if ($deviceId !== null && (!is_string($deviceId) || !preg_match('/^[A-Za-z0-9_-]
 try {
     $config = require __DIR__ . '/../../config/google_oauth.php';
     try {
-        // The Flutter Google SDK requests the Web client ID as serverClientId.
+        // El SDK solicita la audiencia web y puede identificar al cliente nativo como presentador.
         $claims = GoogleWebIdentity::verify(
             $credential,
             $config['web']['client_id'],
             false,
-            $config['android_client_ids']
+            array_merge($config['android_client_ids'], $config['ios_client_ids'])
         );
     } catch (UnexpectedValueException | InvalidArgumentException | DomainException $error) {
         sendJsonResponse(false, 'El ID token de Google es inválido o venció.', [], 401, 'INVALID_GOOGLE_TOKEN');

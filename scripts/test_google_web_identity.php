@@ -24,23 +24,29 @@ if (GoogleWebIdentity::verifyWithKeys($valid, 'web-client', $set)['sub'] !== '12
 $config = require __DIR__ . '/../config/google_oauth.php';
 $webClientId = $config['web']['client_id'];
 $androidClientIds = $config['android_client_ids'];
+$iosClientIds = $config['ios_client_ids'];
+$nativeClientIds = array_merge($androidClientIds, $iosClientIds);
 if (count($androidClientIds) < 2) {
     throw new RuntimeException('Expected multiple registered Android clients.');
 }
+if (count($iosClientIds) < 1) {
+    throw new RuntimeException('Expected a registered iOS client.');
+}
 $native = array_replace($expected, ['aud' => $webClientId]);
 unset($native['nonce']);
-foreach ($androidClientIds as $presenter) {
+foreach ($nativeClientIds as $presenter) {
     $token = JWT::encode(array_replace($native, ['azp' => $presenter]), $key, 'RS256', 'fixture');
-    GoogleWebIdentity::verifyWithKeys($token, $webClientId, $set, false, $androidClientIds);
+    GoogleWebIdentity::verifyWithKeys($token, $webClientId, $set, false, $nativeClientIds);
 }
 foreach ([
     'legacy Android package' => ['azp' => $config['mobile']['client_id']],
     'unknown presenter' => ['azp' => 'unregistered-android-client'],
     'Android audience' => ['azp' => $androidClientIds[0], 'aud' => $androidClientIds[0]],
+    'iOS audience' => ['azp' => $iosClientIds[0], 'aud' => $iosClientIds[0]],
 ] as $scenario => $override) {
     $token = JWT::encode(array_replace($native, $override), $key, 'RS256', 'fixture');
     try {
-        GoogleWebIdentity::verifyWithKeys($token, $webClientId, $set, false, $androidClientIds);
+        GoogleWebIdentity::verifyWithKeys($token, $webClientId, $set, false, $nativeClientIds);
     } catch (UnexpectedValueException $error) {
         echo "Rejected {$scenario}\n";
         continue;

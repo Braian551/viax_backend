@@ -23,14 +23,17 @@ try {
     if ($phone === null || !preg_match('/^\+[1-9][0-9]{7,14}$/D', $phone)) {
         sendJsonResponse(false, 'Ingresa un número de teléfono válido.', [], 400);
     }
+    // Solo los accesos sociales autenticados pueden completar este paso de registro.
+    $session = Auth::getSessionFromCache(Auth::bearerToken() ?? '');
     $update = $db->prepare(
         "UPDATE usuarios SET telefono = ?, fecha_actualizacion = CURRENT_TIMESTAMP
-         WHERE id = ? AND google_id IS NOT NULL AND status = 'active' AND es_activo = 1
+         WHERE id = ? AND (google_id IS NOT NULL OR (apple_id IS NOT NULL AND ? = 'apple'))
+         AND status = 'active' AND es_activo = 1
          AND COALESCE(trim(telefono), '') = ''
          AND NOT EXISTS (SELECT 1 FROM usuarios WHERE telefono = ?)
          RETURNING id, uuid, nombre, apellido, email, telefono, tipo_usuario, foto_perfil, es_verificado, empresa_id"
     );
-    $update->execute([$phone, $user['id'], $phone]);
+    $update->execute([$phone, $user['id'], $session['auth_provider'] ?? '', $phone]);
     $updated = $update->fetch(PDO::FETCH_ASSOC);
     if (!$updated) {
         sendJsonResponse(false, 'El teléfono ya está registrado o esta cuenta no admite ese cambio.', [], 409);

@@ -20,14 +20,12 @@ eliminación de VIAX. El historial no incluye el correo ni el identificador Appl
 en claro. El acceso a estas tablas debe limitarse y su retención revisarse con
 la política de privacidad.
 
-El inicio de sesión Apple aún requiere integración. Debe validar el ID token y
-nonce en el servidor, vincular únicamente por `sub` verificado mediante un flujo
-explícito y marcar las sesiones con `auth_provider=apple`. Antes de emitir o
-renovar sesiones debe consultar el estado de esta integración. Una nueva autorización
-después de una revocación requiere un flujo explícito que registre su fecha y
-resuelva notificaciones anteriores; nunca debe reactivar una identidad eliminada.
-No vincular cuentas por coincidencia de correo. Flutter necesita la capacidad
-Sign in with Apple y Apple Developer debe registrar la URL en el App ID principal.
+El acceso nativo y la vinculación explícita se describen en
+[Sign in with Apple para iOS](apple-native-sign-in.md). Una identidad revocada o
+eliminada permanece bloqueada. Una nueva autorización tras revocación requiere
+un flujo adicional que registre su fecha y resuelva notificaciones anteriores.
+No se reactiva una identidad eliminada. Las sesiones Apple se comprueban frente
+al estado de las notificaciones al leerlas y renovarlas.
 
 Para revertir el código, restaurar el enlace del release anterior y recargar Nginx.
 Conservar las tablas y recibos para evitar perder revocaciones. Antes de cualquier

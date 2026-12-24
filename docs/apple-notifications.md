@@ -1,7 +1,7 @@
 # Notificaciones de Sign in with Apple
 
 La ruta pública es `POST /api/auth/apple/notifications`. Recibe JSON con el campo
-`payload` firmado por Apple. La audiencia predeterminada es `com.viax.app` y puede
+`payload` firmado por Apple. La audiencia predeterminada es `com.viaxtechnology.viax` y puede
 configurarse con `APPLE_NOTIFICATION_AUDIENCE` si cambia el App ID principal.
 El Team ID no es la audiencia. No se requiere una clave privada de Apple para
 verificar estas notificaciones.

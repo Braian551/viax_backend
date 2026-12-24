@@ -29,12 +29,12 @@ function appleFixtureKey(string $kid): array {
 [$other, $newJwk] = appleFixtureKey('second');
 $keys = ['keys' => [$jwk]];
 $now = time();
-$claims = ['iss' => 'https://appleid.apple.com', 'aud' => 'com.viax.app', 'iat' => $now,
+$claims = ['iss' => 'https://appleid.apple.com', 'aud' => 'com.viaxtechnology.viax', 'iat' => $now,
     'exp' => $now + 600, 'jti' => 'fixture-1',
     'events' => ['type' => 'email-enabled', 'sub' => 'fixture.subject', 'event_time' => $now,
         'email' => 'fixture@privaterelay.appleid.com']];
 $sign = static fn (array $c, $k, string $id) => JWT::encode($c, $k, 'RS256', $id);
-$verify = static fn (string $token, array $set) => AppleNotificationVerifier::verifyWithKeys($token, 'com.viax.app', $set);
+$verify = static fn (string $token, array $set) => AppleNotificationVerifier::verifyWithKeys($token, 'com.viaxtechnology.viax', $set);
 foreach (AppleNotificationVerifier::TYPES as $type) {
     $c = $claims; $c['events']['type'] = $type;
     checkApple($verify($sign($c, $key, 'first'), $keys)['type'] === $type, $type);
@@ -42,7 +42,8 @@ foreach (AppleNotificationVerifier::TYPES as $type) {
 $withoutExpiry = $claims; unset($withoutExpiry['exp']);
 $withoutExpiry['events'] = json_encode($withoutExpiry['events']);
 checkApple($verify($sign($withoutExpiry, $key, 'first'), $keys)['type'] === 'email-enabled', 'Apple sample without exp and JSON events');
-foreach (['audience' => ['aud' => 'other'], 'issuer' => ['iss' => 'https://invalid.example'],
+foreach (['audience' => ['aud' => 'other'], 'obsolete iOS audience' => ['aud' => 'com.viax.app'],
+    'issuer' => ['iss' => 'https://invalid.example'],
     'expired' => ['exp' => $now - 60], 'old' => ['iat' => $now - 604900],
     'future' => ['iat' => $now + 600], 'missing jti' => ['jti' => '']] as $name => $override) {
     rejectsApple(static fn () => $verify($sign(array_replace($claims, $override), $key, 'first'), $keys), $name);
@@ -55,11 +56,11 @@ rejectsApple(static fn () => $verify($sign($claims, $key, 'first'), ['keys' => [
 if (Cache::redis() === null) throw new RuntimeException('Redis de prueba requerido.');
 Cache::delete('auth:apple:notification:jwks:v1');
 Cache::delete('auth:apple:notification:jwks:v1:refresh');
-AppleNotificationVerifier::verify($sign($claims, $key, 'first'), 'com.viax.app', static fn () => $keys);
+AppleNotificationVerifier::verify($sign($claims, $key, 'first'), 'com.viaxtechnology.viax', static fn () => $keys);
 Cache::set('auth:apple:notification:jwks:v1', json_encode(['jwks' => $keys, 'fetched_at' => $now - 61]), 3600);
 Cache::delete('auth:apple:notification:jwks:v1:refresh');
 $fetches = 0;
-AppleNotificationVerifier::verify($rotated, 'com.viax.app', static function () use (&$fetches, $newJwk) {
+AppleNotificationVerifier::verify($rotated, 'com.viaxtechnology.viax', static function () use (&$fetches, $newJwk) {
     $fetches++; return ['keys' => [$newJwk]];
 });
 checkApple($fetches === 1, 'unknown kid refreshes cached keys');

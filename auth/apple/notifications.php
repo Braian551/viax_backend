@@ -24,7 +24,7 @@ if (!is_string($token) || $token === '' || strlen($token) > 16384) {
     sendJsonResponse(false, 'Solicitud inválida.', [], 400);
 }
 try {
-    $event = AppleNotificationVerifier::verify($token, (string)env_value('APPLE_NOTIFICATION_AUDIENCE', 'com.viax.app'));
+    $event = AppleNotificationVerifier::verify($token, (string)env_value('APPLE_NOTIFICATION_AUDIENCE', 'com.viaxtechnology.viax'));
     $outcome = (new AppleNotificationStore((new Database())->getConnection()))->apply($event);
     error_log('[apple-notification] ' . $event['type'] . ' ' . $outcome);
     sendJsonResponse(true, 'Notificación recibida.');

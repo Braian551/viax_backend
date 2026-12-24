@@ -123,4 +123,39 @@ $db->prepare("UPDATE apple_notification_state SET consent_state = 'deleted' WHER
 $db->beginTransaction();
 denied(fn () => AppleConsent::accept($db, $subject, time()), 'identidad eliminada');
 $db->rollBack();
+// Dos procesos intentan vincular el mismo identificador a cuentas distintas.
+$race = [];
+foreach (['race-one@example.test', 'race-two@example.test'] as $email) {
+    $q = $db->prepare('INSERT INTO usuarios (email, hash_contrasena) VALUES (?, ?)');
+    $q->execute([$email, password_hash('fixture-password', PASSWORD_DEFAULT)]);
+    $challenge = AccountLinking::collision($db, 'google', [
+        'sub' => 'race-subject', 'email' => $email, 'email_verified' => true]);
+    $race[] = $challenge['challenge'];
+}
+$db->query('SELECT pg_advisory_lock(7123456)');
+$workers = [];
+try {
+    foreach ($race as $challenge) {
+        $process = proc_open([PHP_BINARY, __DIR__ . '/test_account_link_worker.php'],
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        if (!is_resource($process)) throw new RuntimeException('No se pudo iniciar el proceso de prueba.');
+        fwrite($pipes[0], json_encode(['challenge' => $challenge], JSON_THROW_ON_ERROR) . "\n");
+        fclose($pipes[0]);
+        $workers[] = [$process, $pipes];
+        if (trim((string)fgets($pipes[1])) !== 'READY') throw new RuntimeException('Proceso de prueba no disponible.');
+    }
+} finally {
+    $db->query('SELECT pg_advisory_unlock(7123456)');
+}
+$outcomes = [];
+foreach ($workers as [$process, $pipes]) {
+    $outcomes[] = trim(stream_get_contents($pipes[1]));
+    $errors = stream_get_contents($pipes[2]);
+    fclose($pipes[1]); fclose($pipes[2]);
+    if (proc_close($process) !== 0) throw new RuntimeException('Falló un proceso de prueba.');
+}
+sort($outcomes);
+checkLink($outcomes === ['LINKED', 'REJECTED'], 'vinculación concurrente rechaza duplicado');
+checkLink((int)$db->query("SELECT count(*) FROM usuarios WHERE google_id = 'race-subject'")->fetchColumn() === 1,
+    'identidad única tras concurrencia');
 echo "ACCOUNT_LINKING_TESTS_OK\n";

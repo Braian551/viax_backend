@@ -247,6 +247,9 @@ final class AccountLinking
             return ['user' => $user, 'provider' => $c['provider']];
         } catch (Throwable $e) {
             if ($db->inTransaction()) $db->rollBack();
+            if ($e instanceof PDOException && $e->getCode() === '23505') {
+                throw new DomainException('Este método ya pertenece a otra cuenta.');
+            }
             throw $e;
         }
     }
@@ -368,6 +371,9 @@ final class AccountLinking
             $db->commit();
         } catch (Throwable $e) {
             if ($db->inTransaction()) $db->rollBack();
+            if ($e instanceof PDOException && $e->getCode() === '23505') {
+                throw new DomainException('Este método ya pertenece a otra cuenta.');
+            }
             throw $e;
         }
     }

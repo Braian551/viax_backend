@@ -2,10 +2,10 @@
 /**
  * AuthService.php
  * 
- * Reusable service for authentication-related operations.
- * Designed to work with any user type (empresa, admin, conductor, cliente).
+ * Servicio reutilizable para operaciones de autenticación.
+ * Funciona con los distintos tipos de usuario.
  * 
- * Clean Architecture: Service Layer
+ * Capa de servicios
  */
 
 class AuthService {
@@ -17,8 +17,8 @@ class AuthService {
     }
     
     /**
-     * Check if a user has a password set
-     * Users registered via Google OAuth may not have one
+     * Comprueba si el usuario tiene contraseña
+     * Los usuarios de Google pueden no tener una contraseña
      * 
      * @param int $userId
      * @return array ['has_password' => bool, 'auth_provider' => string|null]
@@ -47,20 +47,20 @@ class AuthService {
     }
     
     /**
-     * Change password for a user
+     * Cambia la contraseña de un usuario
      * 
      * @param int $userId
-     * @param string|null $currentPassword - Required if user has existing password
+     * @param string|null $currentPassword - Obligatoria si el usuario ya tiene contraseña
      * @param string $newPassword
      * @return bool
      */
     public function changePassword($userId, $currentPassword, $newPassword) {
-        // 1. Validate new password strength
+        // 1. Valida la contraseña nueva
         if (strlen($newPassword) < 8) {
             throw new Exception("La contraseña debe tener al menos 8 caracteres");
         }
         
-        // 2. Get current user data
+        // 2. Obtiene los datos actuales
         $stmt = $this->db->prepare("SELECT hash_contrasena FROM usuarios WHERE id = ?");
         $stmt->execute([$userId]);
         $user = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -69,7 +69,7 @@ class AuthService {
             throw new Exception("Usuario no encontrado");
         }
         
-        // 3. If user has existing password, verify current password
+        // 3. Verifica la contraseña actual cuando existe
         if (!empty($user['hash_contrasena'])) {
             if (empty($currentPassword)) {
                 throw new Exception("Debes proporcionar tu contraseña actual");
@@ -80,58 +80,48 @@ class AuthService {
             }
         }
         
-        // 4. Hash and update new password
+        // 4. Calcula el hash de la contraseña nueva
         $newHash = password_hash($newPassword, PASSWORD_DEFAULT);
         
-        $updateStmt = $this->db->prepare("
-            UPDATE usuarios 
-            SET hash_contrasena = ?, fecha_actualizacion = NOW() 
-            WHERE id = ?
-        ");
-        $success = $updateStmt->execute([$newHash, $userId]);
-        
-        if (!$success) {
-            throw new Exception("Error al actualizar la contraseña");
-        }
-        
-        return true;
+        return $this->updatePasswordAndRevokeSessions((int)$userId, $newHash);
     }
     
     /**
-     * Set password for a user who doesn't have one or is resetting it
+     * Establece o restablece la contraseña
      * 
      * @param int $userId
      * @param string $newPassword
      * @return bool
      */
     public function setPassword($userId, $newPassword) {
-        // Check if user exists
-        $status = $this->checkPasswordStatus($userId);
-        
-        // REMOVED: Restriction on existing password to allow password recovery flow
-        // if ($status['has_password']) {
-        //    throw new Exception("El usuario ya tiene una contraseña. Usa changePassword para cambiarla.");
-        // }
-        
-        // Validate password strength
+        // Comprueba si el usuario existe
+        $this->checkPasswordStatus($userId);
         if (strlen($newPassword) < 8) {
             throw new Exception("La contraseña debe tener al menos 8 caracteres");
         }
-        
-        // Hash and set password
-        $hash = password_hash($newPassword, PASSWORD_DEFAULT);
-        
-        $stmt = $this->db->prepare("
-            UPDATE usuarios 
-            SET hash_contrasena = ?, fecha_actualizacion = NOW() 
-            WHERE id = ?
-        ");
-        
-        return $stmt->execute([$hash, $userId]);
+        return $this->updatePasswordAndRevokeSessions((int)$userId, password_hash($newPassword, PASSWORD_DEFAULT));
     }
-    
+
+    private function updatePasswordAndRevokeSessions(int $userId, string $hash): bool
+    {
+        require_once __DIR__ . '/../../services/MobileSessionStore.php';
+        $this->db->beginTransaction();
+        try {
+            $stmt = $this->db->prepare('UPDATE usuarios SET hash_contrasena = ?, fecha_actualizacion = NOW() WHERE id = ?');
+            $stmt->execute([$hash, $userId]);
+            if ($stmt->rowCount() !== 1) throw new RuntimeException('Usuario no encontrado');
+            // Un cambio de contraseña invalida las sesiones móviles anteriores.
+            MobileSessionStore::revokeAllForUser($this->db, $userId);
+            $this->db->commit();
+            return true;
+        } catch (Throwable $error) {
+            if ($this->db->inTransaction()) $this->db->rollBack();
+            throw $error;
+        }
+    }
+
     /**
-     * Verify a password for a given user
+     * Verifica la contraseña del usuario
      * 
      * @param int $userId
      * @param string $password

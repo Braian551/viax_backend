@@ -60,6 +60,12 @@ class Auth
             return null;
         }
 
+        // El acceso solo es válido mientras sea el token actual de la sesión móvil.
+        if (!empty($decoded['mobile_session_id'])) {
+            $current = Cache::get('mobile_session_access:' . (int)$decoded['mobile_session_id']);
+            if (!is_string($current) || !hash_equals($current, $token)) return null;
+        }
+
         // Las sesiones Apple requieren una vinculación vigente, incluso tras un refresh.
         if (($decoded['auth_provider'] ?? null) === 'apple') {
             try {
@@ -136,62 +142,18 @@ class Auth
         return true;
     }
 
-    public static function refreshSession(string $refreshToken): ?array
+    public static function issueMobileSession(string $access, array $session, int $ttl = 3600): bool
     {
-        if (!self::isPlausibleToken($refreshToken) || !class_exists('Cache')) {
-            return null;
-        }
+        require_once __DIR__ . '/../services/MobileSessionStore.php';
+        $refresh = $session['refresh_token'] ?? self::generateRefreshToken();
+        return MobileSessionStore::create($access, $refresh, $session, max(60, $ttl));
+    }
 
-        $raw = Cache::get('user_refresh_session:' . $refreshToken);
-        if (!$raw) {
-            return null;
-        }
-
-        $refreshData = json_decode((string)$raw, true);
-        if (!is_array($refreshData)) {
-            return null;
-        }
-
-        $expiresAt = isset($refreshData['expires_at']) ? (int)$refreshData['expires_at'] : 0;
-        if ($expiresAt > 0 && $expiresAt <= time()) {
-            Cache::delete('user_refresh_session:' . $refreshToken);
-            return null;
-        }
-        if (!empty($refreshData['revoked'])) {
-            Cache::delete('user_refresh_session:' . $refreshToken);
-            return null;
-        }
-
-        $oldAccessToken = isset($refreshData['access_token']) ? (string)$refreshData['access_token'] : '';
-        $oldSession = $oldAccessToken !== '' ? self::getSessionFromCache($oldAccessToken) : null;
-        if (!is_array($oldSession)) {
-            return null;
-        }
-
-        $newAccessToken = self::generateAccessToken();
-        $newRefreshToken = self::generateRefreshToken();
-
-        // Rotacion de refresh token para reducir replay.
-        self::revokeRefreshToken($refreshToken);
-        self::revokeSession($oldAccessToken, 'rotated');
-
-        $sessionData = $oldSession;
-        unset($sessionData['issued_at'], $sessionData['expires_at']);
-        $sessionData['refresh_token'] = $newRefreshToken;
-        $sessionData['session_version'] = ((int)($oldSession['session_version'] ?? 1)) + 1;
-        $sessionData['rotated_at'] = time();
-
-        $saved = self::putSessionInCache($newAccessToken, $sessionData, (int)env_value('AUTH_ACCESS_TOKEN_TTL', 3600));
-        if (!$saved) {
-            return null;
-        }
-
-        return [
-            'access_token' => $newAccessToken,
-            'refresh_token' => $newRefreshToken,
-            'expires_in' => (int)env_value('AUTH_ACCESS_TOKEN_TTL', 3600),
-            'user_id' => (int)($sessionData['user_id'] ?? 0),
-        ];
+    public static function refreshSession(string $refreshToken, ?string $requestId = null): ?array
+    {
+        if (!self::isPlausibleToken($refreshToken)) return null;
+        require_once __DIR__ . '/../services/MobileSessionStore.php';
+        return MobileSessionStore::refresh($refreshToken, $requestId);
     }
 
     public static function revokeSession(string $token, string $reason = 'logout'): bool
@@ -200,6 +162,15 @@ class Auth
             return false;
         }
 
+        // Leer el registro sin validar Apple permite revocar incluso una sesión ya bloqueada.
+        $raw = Cache::get('user_session:' . $token);
+        $stored = is_string($raw) ? json_decode($raw, true) : null;
+        if (is_array($stored) && !empty($stored['mobile_session_id'])) {
+            require_once __DIR__ . '/../services/MobileSessionStore.php';
+            MobileSessionStore::revoke((int)$stored['mobile_session_id']);
+            Cache::delete('user_session:' . $token);
+            return true;
+        }
         $session = self::getSessionFromCache($token);
         if (is_array($session)) {
             $session['revoked'] = true;
@@ -217,12 +188,14 @@ class Auth
         return true;
     }
 
-    public static function revokeRefreshToken(string $refreshToken): bool
+    public static function revokeRefreshToken(string $refreshToken, ?string $requestId = null): bool
     {
         if (!self::isPlausibleToken($refreshToken) || !class_exists('Cache')) {
             return false;
         }
 
+        require_once __DIR__ . '/../services/MobileSessionStore.php';
+        MobileSessionStore::revoke(null, $refreshToken, $requestId);
         $raw = Cache::get('user_refresh_session:' . $refreshToken);
         if ($raw) {
             $payload = json_decode((string)$raw, true);

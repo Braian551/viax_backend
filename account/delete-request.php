@@ -132,20 +132,30 @@ try {
     }
 
     // Cumplimiento: se agenda una ventana de 15 días para posible retracto/reactivación.
-    $updateStmt = $db->prepare(
-        "UPDATE usuarios
-         SET status = 'inactive',
-             deletion_requested_at = NOW(),
-             deletion_scheduled_at = NOW() + INTERVAL '15 days',
-             deleted_reason = CASE WHEN ? = '' THEN deleted_reason ELSE ? END,
-             deleted_at = NULL
-         WHERE id = ?"
-    );
-    $updateStmt->execute([$reason, $reason, $userId]);
+    require_once __DIR__ . '/../services/MobileSessionStore.php';
+    $db->beginTransaction();
+    try {
+        $updateStmt = $db->prepare(
+            "UPDATE usuarios
+             SET status = 'inactive',
+                 deletion_requested_at = NOW(),
+                 deletion_scheduled_at = NOW() + INTERVAL '15 days',
+                 deleted_reason = CASE WHEN ? = '' THEN deleted_reason ELSE ? END,
+                 deleted_at = NULL
+             WHERE id = ?"
+        );
+        $updateStmt->execute([$reason, $reason, $userId]);
 
-    if (!$isTestBypass && $codeRow) {
-        $consumeStmt = $db->prepare('UPDATE account_deletion_codes SET used = TRUE, used_at = NOW() WHERE id = ?');
-        $consumeStmt->execute([$codeRow['id']]);
+        if (!$isTestBypass && $codeRow) {
+            $consumeStmt = $db->prepare('UPDATE account_deletion_codes SET used = TRUE, used_at = NOW() WHERE id = ?');
+            $consumeStmt->execute([$codeRow['id']]);
+        }
+
+        MobileSessionStore::revokeAllForUser($db, $userId);
+        $db->commit();
+    } catch (Throwable $error) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $error;
     }
 
     $resultStmt = $db->prepare('SELECT status, deletion_requested_at, deletion_scheduled_at FROM usuarios WHERE id = ? LIMIT 1');

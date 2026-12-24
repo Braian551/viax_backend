@@ -46,7 +46,7 @@ try {
     $access = Auth::generateAccessToken();
     $refreshToken = Auth::generateRefreshToken();
     $ttl = max(60, (int)env_value('AUTH_ACCESS_TOKEN_TTL', 3600));
-    if (!Auth::putSessionInCache($access, ['user_id' => (int)$user['id'], 'email' => $user['email'],
+    if (!Auth::issueMobileSession($access, ['user_id' => (int)$user['id'], 'email' => $user['email'],
         'device_uuid' => $device, 'status' => $user['status'], 'user_type' => $user['tipo_usuario'],
         'auth_provider' => 'apple', 'refresh_token' => $refreshToken], $ttl)) {
         throw new RuntimeException('Session storage unavailable');

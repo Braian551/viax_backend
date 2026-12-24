@@ -10,6 +10,7 @@
 
 require_once __DIR__ . '/../config/app.php';
 require_once __DIR__ . '/../services/AppleNativeIdentity.php';
+require_once __DIR__ . '/../services/MobileSessionStore.php';
 
 const ACCOUNT_DELETION_WORKER_INTERVAL_SEC = 86400;
 
@@ -130,6 +131,7 @@ function runAccountDeletionWorker(): void
         try {
             $processedCount = processPendingDeletionUsers($db);
             processAppleRevocations($db);
+            MobileSessionStore::cleanupRetryResponses($db);
             $elapsedMs = (int)round((microtime(true) - $startedAt) * 1000);
 
             $redis = Cache::redis();

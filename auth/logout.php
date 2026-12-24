@@ -13,6 +13,10 @@ try {
     $bearerToken = Auth::bearerToken();
     $accessToken = trim((string)($input['access_token'] ?? $bearerToken ?? ''));
     $refreshToken = trim((string)($input['refresh_token'] ?? ''));
+    $requestId = $input['request_id'] ?? null;
+    if ($requestId !== null && (!is_string($requestId) || !preg_match('/^[a-f0-9]{64}$/D', $requestId))) {
+        sendJsonResponse(false, 'Solicitud inválida.', [], 400, 'VALIDATION_ERROR');
+    }
 
     if ($accessToken === '' && $refreshToken === '') {
         sendJsonResponse(false, 'access_token o refresh_token es requerido', [], 400, 'VALIDATION_ERROR');
@@ -22,7 +26,7 @@ try {
         Auth::revokeSession($accessToken, 'logout');
     }
     if ($refreshToken !== '') {
-        Auth::revokeRefreshToken($refreshToken);
+        Auth::revokeRefreshToken($refreshToken, $requestId);
     }
 
     sendJsonResponse(true, 'Sesion cerrada correctamente');

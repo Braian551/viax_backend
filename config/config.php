@@ -61,12 +61,52 @@ if (!function_exists('viax_apply_cors_headers')) {
     }
 }
 
+if (!function_exists('viax_trip_operation_identity')) {
+    function viax_trip_operation_identity(): ?string
+    {
+        // Solo estas operaciones usan una cuota separada para sesiones verificadas.
+        $script = str_replace('\\', '/', (string)($_SERVER['SCRIPT_FILENAME'] ?? ''));
+        $suffixes = [
+            '/conductor/tracking/register_point.php',
+            '/conductor/tracking/finalize.php',
+            '/conductor/update_trip_status.php',
+            '/user/get_trip_status.php',
+        ];
+        $matched = false;
+        foreach ($suffixes as $suffix) {
+            if (str_ends_with($script, $suffix)) {
+                $matched = true;
+                break;
+            }
+        }
+        if (!$matched) return null;
+
+        require_once __DIR__ . '/../core/Request.php';
+        require_once __DIR__ . '/../core/Auth.php';
+        $token = Auth::bearerToken();
+        $session = $token === null ? null : Auth::getSessionFromCache($token);
+        if (!$session || !empty($session['web_only']) || empty($session['user_id'])) return null;
+        return 'user:' . (int)$session['user_id'];
+    }
+}
+
 if (!function_exists('viax_apply_global_rate_limit')) {
     function viax_apply_global_rate_limit(): void
     {
         $enabled = env_value('GLOBAL_RATE_LIMIT_ENABLED', '1');
         $normalized = strtolower(trim((string)$enabled));
         if (!in_array($normalized, ['1', 'true', 'yes', 'on', 't', 'si', 's'], true)) {
+            return;
+        }
+
+        $tripIdentity = viax_trip_operation_identity();
+        if ($tripIdentity !== null) {
+            if (!RateLimiter::check($tripIdentity, 120, 60, 'trip_operations')) {
+                header('Retry-After: 60');
+                http_response_code(429);
+                echo json_encode(['success' => false, 'message' => 'Demasiadas solicitudes de viaje. Intenta nuevamente.']);
+                exit;
+            }
             return;
         }
 
@@ -79,6 +119,7 @@ if (!function_exists('viax_apply_global_rate_limit')) {
         $identity = $userId !== '' ? $userId : (string)($_SERVER['REMOTE_ADDR'] ?? 'unknown');
 
         if (!RateLimiter::check($identity, 100, 60, 'global_rate_limit')) {
+            header('Retry-After: 60');
             http_response_code(429);
             echo json_encode(['success' => false, 'message' => 'Rate limit exceeded']);
             exit;

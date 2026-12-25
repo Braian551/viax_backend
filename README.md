@@ -42,6 +42,18 @@ sesión mediante `Authorization: Bearer`.
 La publicación en Git no activa estas rutas en producción. El procedimiento
 de despliegue debe actualizar el mapa de Nginx desde `public-api.map`.
 
+### Cierre de viajes y seguimiento
+
+El cierre acepta `tiempo_final_seg` en segundos. Los comandos móviles antiguos
+que incluyen `trip_state=completed` conservan su campo de minutos y se convierten
+al contrato canónico. Un viaje en estado `recogido` puede finalizar directamente,
+además de los que ya están `en_curso`. Los viajes cancelados no se pueden completar.
+
+El registro GPS, la finalización y la consulta de estado usan una cuota de
+120 solicitudes por minuto para sesiones móviles verificadas. Las solicitudes
+sin sesión conservan el límite general. Al superar la cuota se devuelve
+HTTP 429 con `Retry-After`.
+
 ## 🛠️ Comandos Útiles
 
 ```bash

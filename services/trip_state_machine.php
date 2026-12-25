@@ -23,7 +23,8 @@ class TripStateMachine
         self::DRIVER_ASSIGNED => [self::DRIVER_ARRIVED, self::TRIP_CANCELLED],
         // Compatibilidad temporal: algunos clientes legacy saltan directo a en_curso.
         self::DRIVER_ARRIVED => [self::TRIP_STARTED, self::TRIP_IN_PROGRESS, self::TRIP_CANCELLED],
-        self::TRIP_STARTED => [self::TRIP_IN_PROGRESS, self::TRIP_CANCELLED],
+        // Los clientes que guardan 'recogido' pueden cerrar sin enviar un estado intermedio.
+        self::TRIP_STARTED => [self::TRIP_IN_PROGRESS, self::TRIP_COMPLETED, self::TRIP_CANCELLED],
         self::TRIP_IN_PROGRESS => [self::TRIP_COMPLETED, self::TRIP_CANCELLED],
         self::TRIP_COMPLETED => [],
         self::TRIP_CANCELLED => [],

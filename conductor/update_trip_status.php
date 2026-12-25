@@ -120,7 +120,15 @@ try {
 
     // Preparar campos opcionales
     $distancia_recorrida = isset($input['distancia_recorrida']) ? floatval($input['distancia_recorrida']) : null;
-    $tiempo_transcurrido = isset($input['tiempo_transcurrido']) ? intval($input['tiempo_transcurrido']) : null;
+    // El contrato canónico usa segundos. Se conserva el campo anterior para clientes antiguos.
+    $tiempoTranscurridoAnterior = isset($input['tiempo_transcurrido'])
+        ? max(0, (int)$input['tiempo_transcurrido']) : null;
+    // La app anterior enviaba minutos al cerrar junto con trip_state=completed.
+    if ($tiempoTranscurridoAnterior !== null && ($input['trip_state'] ?? '') === 'completed') {
+        $tiempoTranscurridoAnterior *= 60;
+    }
+    $tiempo_transcurrido = isset($input['tiempo_final_seg'])
+        ? max(0, (int)$input['tiempo_final_seg']) : $tiempoTranscurridoAnterior;
     $motivo_cancelacion = isset($input['motivo_cancelacion']) ? $input['motivo_cancelacion'] : null;
     $precio_final = isset($input['precio_final']) ? floatval($input['precio_final']) : null;
     $pricing_rule_applied = 'status_update_passthrough';
@@ -212,6 +220,7 @@ try {
             'success' => true,
             'message' => 'Viaje ya cerrado con métricas bloqueadas',
             'nuevo_estado' => $solicitud['estado'],
+            'trip_state' => $estadoActualCanonical === TripStateMachine::TRIP_COMPLETED ? 'completed' : 'cancelled',
             'metrics_locked' => true,
         ]);
         $concurrencyService->releaseLock('solicitud', (int) $solicitud_id);
@@ -733,6 +742,7 @@ try {
         'message' => 'Estado actualizado correctamente',
         'nuevo_estado' => $nuevoEstadoPersistencia,
         'nuevo_estado_canonico' => $nuevoEstadoCanonical,
+        'trip_state' => $nuevoEstadoCanonical === TripStateMachine::TRIP_COMPLETED ? 'completed' : null,
         'price_final_canonical' => $precio_final,
         'pricing_rule_applied' => $pricing_rule_applied,
         'tracking_valido' => $tracking_valido_final,

@@ -7,9 +7,10 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
-require_once '../config/database.php';
+require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../middleware/ConductorWriteAccess.php';
 
 function normalizeConductorVehicleType($rawType): string
 {
@@ -69,8 +70,10 @@ try {
         throw new Exception('ID de conductor inválido');
     }
 
+    ConductorWriteAccess::requireOwner($db, $input['conductor_id'] ?? null);
+
     // Verify conductor exists
-    $checkQuery = "SELECT id FROM usuarios WHERE id = :conductor_id";
+    $checkQuery = "SELECT id, empresa_id FROM usuarios WHERE id = :conductor_id";
     $checkStmt = $db->prepare($checkQuery);
     $checkStmt->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
     $checkStmt->execute();
@@ -78,6 +81,8 @@ try {
     if ($checkStmt->rowCount() === 0) {
         throw new Exception('Conductor no encontrado');
     }
+
+    $currentUser = $checkStmt->fetch(PDO::FETCH_ASSOC);
 
     // Extract vehicle data
     $vehiculo_tipo = normalizeConductorVehicleType($input['vehiculo_tipo'] ?? 'moto');
@@ -227,21 +232,24 @@ try {
             throw new Exception('La empresa seleccionada no está activa');
         }
         
-        // Crear solicitud de vinculación
-        $solicitudQuery = "INSERT INTO solicitudes_vinculacion_conductor (conductor_id, empresa_id, estado, mensaje_conductor, creado_en)
-                          VALUES (:conductor_id, :empresa_id, 'pendiente', 'Solicitud desde registro de conductor', NOW())
-                          ON CONFLICT (conductor_id, empresa_id, estado) DO NOTHING";
-        $solicitudStmt = $db->prepare($solicitudQuery);
-        $solicitudStmt->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
-        $solicitudStmt->bindParam(':empresa_id', $empresa_id, PDO::PARAM_INT);
-        $solicitudStmt->execute();
-        
-        // Actualizar usuario con empresa_id y estado pendiente de aprobación
-        $updateEmpresaQuery = "UPDATE usuarios SET empresa_id = :empresa_id, estado_vinculacion = 'pendiente_aprobacion' WHERE id = :id";
-        $updateEmpresaStmt = $db->prepare($updateEmpresaQuery);
-        $updateEmpresaStmt->bindParam(':empresa_id', $empresa_id, PDO::PARAM_INT);
-        $updateEmpresaStmt->bindParam(':id', $conductor_id, PDO::PARAM_INT);
-        $updateEmpresaStmt->execute();
+        // Editar documentos no debe reiniciar la aprobación de la misma empresa.
+        if ((int)($currentUser['empresa_id'] ?? 0) !== (int)$empresa_id) {
+            // Crear solicitud de vinculación
+            $solicitudQuery = "INSERT INTO solicitudes_vinculacion_conductor (conductor_id, empresa_id, estado, mensaje_conductor, creado_en)
+                              VALUES (:conductor_id, :empresa_id, 'pendiente', 'Solicitud desde registro de conductor', NOW())
+                              ON CONFLICT (conductor_id, empresa_id, estado) DO NOTHING";
+            $solicitudStmt = $db->prepare($solicitudQuery);
+            $solicitudStmt->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
+            $solicitudStmt->bindParam(':empresa_id', $empresa_id, PDO::PARAM_INT);
+            $solicitudStmt->execute();
+
+            // Actualizar usuario con empresa_id y estado pendiente de aprobación
+            $updateEmpresaQuery = "UPDATE usuarios SET empresa_id = :empresa_id, estado_vinculacion = 'pendiente_aprobacion' WHERE id = :id";
+            $updateEmpresaStmt = $db->prepare($updateEmpresaQuery);
+            $updateEmpresaStmt->bindParam(':empresa_id', $empresa_id, PDO::PARAM_INT);
+            $updateEmpresaStmt->bindParam(':id', $conductor_id, PDO::PARAM_INT);
+            $updateEmpresaStmt->execute();
+        }
     } else {
         // Si no envía empresa_id, es un error
         throw new Exception('Debes seleccionar una empresa de transporte');
@@ -262,7 +270,7 @@ try {
     http_response_code(500);
     echo json_encode([
         'success' => false,
-        'message' => $e->getMessage()
+        'message' => $e instanceof PDOException ? 'No pudimos completar la operación.' : $e->getMessage()
     ]);
 }
 ?>

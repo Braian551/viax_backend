@@ -19,14 +19,15 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, GET, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
+header('Access-Control-Allow-Headers: Content-Type, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
     exit();
 }
 
-require_once '../config/database.php';
+require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../middleware/ConductorAccess.php';
 require_once '../config/app.php';
 require_once '../services/pricing_service.php';
 
@@ -55,6 +56,7 @@ try {
     
     $database = new Database();
     $db = $database->getConnection();
+    ConductorAccess::requireOwnId($db);
     
     // Si no hay ubicación, usar una ubicación por defecto (Bogotá centro)
     if ($centerLat === null || $centerLng === null) {
@@ -242,7 +244,7 @@ try {
     http_response_code(500);
     echo json_encode([
         'success' => false,
-        'message' => 'Error al obtener zonas de demanda: ' . $e->getMessage(),
+        'message' => 'No pudimos obtener las zonas de demanda.',
         'zones' => [],
     ]);
 }

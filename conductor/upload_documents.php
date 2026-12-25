@@ -24,6 +24,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../middleware/ConductorWriteAccess.php';
 require_once __DIR__ . '/../config/R2Service.php';
 
 $response = [
@@ -46,6 +47,8 @@ try {
     }
 
     $conductorId = filter_var($_POST['conductor_id'], FILTER_VALIDATE_INT);
+    $db = (new Database())->getConnection();
+    ConductorWriteAccess::requireOwner($db, $conductorId);
     $tipoDocumento = $_POST['tipo_documento'];
 
     if (!$conductorId) {
@@ -59,7 +62,15 @@ try {
 
     $file = $_FILES['documento'];
     $extension = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
-    $mimeType = $file['type'];
+    if ($file['error'] !== UPLOAD_ERR_OK || !is_uploaded_file($file['tmp_name'])) {
+        throw new Exception('No se pudo recibir el archivo');
+    }
+    $mimeType = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
+    $allowedMime = ['jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png',
+        'webp' => 'image/webp', 'pdf' => 'application/pdf'];
+    if (($allowedMime[$extension] ?? null) !== $mimeType) {
+        throw new Exception('El contenido del archivo no corresponde a su formato');
+    }
     
     // Validar extensiones permitidas (imágenes y PDF)
     $extensionesPermitidas = ['jpg', 'jpeg', 'png', 'webp', 'pdf'];
@@ -167,7 +178,7 @@ try {
 
 } catch (Exception $e) {
     http_response_code(400);
-    $response['message'] = $e->getMessage();
+    $response['message'] = $e instanceof PDOException ? 'No pudimos guardar el documento.' : $e->getMessage();
 }
 
 echo json_encode($response, JSON_UNESCAPED_UNICODE);

@@ -7,9 +7,10 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
-require_once '../config/database.php';
+require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../middleware/ConductorWriteAccess.php';
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -38,6 +39,8 @@ try {
     if ($conductor_id <= 0) {
         throw new Exception('ID de conductor inválido');
     }
+
+    ConductorWriteAccess::requireOwner($db, $input['conductor_id'] ?? null);
 
     // Verify conductor exists
     $checkQuery = "SELECT id FROM usuarios WHERE id = :conductor_id";
@@ -136,7 +139,7 @@ try {
     http_response_code(500);
     echo json_encode([
         'success' => false,
-        'message' => $e->getMessage()
+        'message' => $e instanceof PDOException ? 'No pudimos completar la operación.' : $e->getMessage()
     ]);
 }
 ?>

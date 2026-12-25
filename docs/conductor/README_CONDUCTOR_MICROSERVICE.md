@@ -541,3 +541,13 @@ curl "http://localhost/viax/backend/conductor/get_ganancias.php?conductor_id=123
 **Última actualización**: Enero 2024  
 **Versión**: 1.0.0  
 **Mantenido por**: Equipo Backend Ping Go
+
+## Rutas de documentos y zonas de demanda
+
+El mapa público incluye la búsqueda de empresas, la actualización del vehículo
+y la licencia, las cargas de documentos y foto del vehículo, y las zonas de
+demanda. Las escrituras verifican la sesión y la propiedad de la cuenta, incluida
+la etapa de registro donde el usuario aún puede ser cliente. Al editar la misma
+empresa se conserva el estado de vinculación existente. Las zonas requieren una
+sesión de conductor. Al publicar, incorporar estas rutas a la lista autorizada
+del despliegue y recargar el mapa de Nginx según el procedimiento operativo.

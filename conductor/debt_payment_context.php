@@ -7,7 +7,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: GET, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -17,6 +17,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 require_once '../config/database.php';
 require_once '../utils/NotificationHelper.php';
 require_once '../utils/SensitiveDataCrypto.php';
+require_once __DIR__ . '/../middleware/ConductorWriteAccess.php';
 
 function hasColumn(PDO $db, string $table, string $column): bool
 {
@@ -62,23 +63,24 @@ function getR2ProxyUrl(string $key): string {
 try {
     $conductorId = isset($_GET['conductor_id']) ? intval($_GET['conductor_id']) : 0;
     if ($conductorId <= 0) {
-        throw new Exception('ID de conductor inválido');
+        throw new InvalidArgumentException('ID de conductor inválido');
     }
 
     $database = new Database();
     $db = $database->getConnection();
+    ConductorWriteAccess::requireOwner($db, $conductorId);
 
     $stmtConductor = $db->prepare("SELECT id, empresa_id, nombre, apellido, email FROM usuarios WHERE id = :id AND tipo_usuario = 'conductor' LIMIT 1");
     $stmtConductor->execute([':id' => $conductorId]);
     $conductor = $stmtConductor->fetch(PDO::FETCH_ASSOC);
 
     if (!$conductor) {
-        throw new Exception('Conductor no encontrado');
+        throw new InvalidArgumentException('Conductor no encontrado');
     }
 
     $empresaId = intval($conductor['empresa_id'] ?? 0);
     if ($empresaId <= 0) {
-        throw new Exception('El conductor no está asociado a una empresa');
+        throw new InvalidArgumentException('El conductor no está asociado a una empresa');
     }
 
     $completedStates = "'completada', 'completado', 'entregado', 'finalizada', 'finalizado'";
@@ -251,6 +253,6 @@ try {
     http_response_code(400);
     echo json_encode([
         'success' => false,
-        'message' => $e->getMessage(),
+        'message' => $e instanceof InvalidArgumentException ? $e->getMessage() : 'No pudimos completar la solicitud.',
     ]);
 }

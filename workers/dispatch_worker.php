@@ -10,6 +10,7 @@ require_once __DIR__ . '/../services/trip_state_machine.php';
 require_once __DIR__ . '/../services/RealtimeEventPublisher.php';
 require_once __DIR__ . '/../services/SearchPresence.php';
 require_once __DIR__ . '/../services/SearchMatchingExperience.php';
+require_once __DIR__ . '/../services/SearchRadiusPolicy.php';
 require_once __DIR__ . '/../utils/TripOfferPushQueue.php';
 
 const DISPATCH_QUEUE_KEY = 'dispatch:trip_queue';
@@ -28,15 +29,13 @@ const TRIP_PROCESS_LOCK_TTL_SEC = 5;
 const DRIVER_STATUS_TTL_SEC = DRIVER_OFFER_TTL_SEC;
 const DRIVER_STATUS_FINAL_TTL_SEC = 180;
 const CURRENT_DRIVER_TTL_SEC = 180;
-const MATCH_RADIUS_KM_INITIAL = 8.0;
-const MATCH_RADIUS_RETRY_MULTIPLIER = 1.5;
 const DISPATCH_RECOVERY_WINDOW_SEC = 300;
 const REJECTED_DRIVERS_TTL_SEC = 600;
 const REJECTED_OVERRIDE_AFTER_SEC = 150;
 const ACTIVE_RIDE_TTL_SEC = 14400;
 const RIDE_LOCK_KEY_PREFIX = 'lock:ride:';
 const DRIVERS_VIEWING_TTL_SEC = 120;
-const SEARCH_RADIUS_MAX_KM = 10.0;
+const SEARCH_RADIUS_MAX_KM = SearchRadiusPolicy::MAX_KM;
 
 // Revisar las búsquedas abandonadas incluso mientras se espera una oferta.
 function expireSearchesPeriodically(PDO $db, $redis): void
@@ -864,10 +863,11 @@ while (true) {
             $ride['estado'] = 'pendiente';
         }
 
-        $searchRadiusKm = min(SEARCH_RADIUS_MAX_KM, max(
-            MATCH_RADIUS_KM_INITIAL,
-            requestedSearchRadius($redis, $requestId) ?? MATCH_RADIUS_KM_INITIAL
-        ));
+        $searchStartedAt = SearchMatchingExperience::startedAt($redis, $requestId);
+        $searchRadiusKm = SearchRadiusPolicy::radiusAtElapsed(
+            time() - $searchStartedAt,
+            requestedSearchRadius($redis, $requestId)
+        );
         setMatchingStatus($redis, $requestId, 'searching', 120);
         setSearchRadiusCache($redis, $requestId, $searchRadiusKm, SEARCH_RADIUS_MAX_KM, 180);
         setUiMessage($redis, $requestId, 'Buscando conductores cercanos', 120);
@@ -916,10 +916,10 @@ while (true) {
             $ignoreRejectedDrivers = shouldIgnoreRejectedDrivers($ride);
 
             if ($offerCursor >= count($rankedAll)) {
-                // El servidor amplía la zona solo cuando no quedan candidatos.
-                $retryRadiusKm = min(
-                    SEARCH_RADIUS_MAX_KM,
-                    $searchRadiusKm * MATCH_RADIUS_RETRY_MULTIPLIER
+                // La ampliación depende del tiempo, incluso si no hay candidatos.
+                $retryRadiusKm = SearchRadiusPolicy::radiusAtElapsed(
+                    time() - $searchStartedAt,
+                    requestedSearchRadius($redis, $requestId)
                 );
                 $retryRadiusKm = max($searchRadiusKm, $retryRadiusKm);
                 $expanded = $retryRadiusKm > $searchRadiusKm;

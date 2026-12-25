@@ -29,6 +29,12 @@ final class SearchMatchingExperience
         return (int)$redis->hGet($key, 'expires_at');
     }
 
+    /** Conserva el inicio original si el trabajador recupera la búsqueda. */
+    public static function startedAt($redis, int $requestId): int
+    {
+        return (int)$redis->hGet(self::key($requestId), 'started_at');
+    }
+
     /** Actualiza la ronda y devuelve si cambió el estado publicado. */
     public static function search($redis, int $requestId, float $radius, float $maximum, int $candidates, string $phase): bool
     {

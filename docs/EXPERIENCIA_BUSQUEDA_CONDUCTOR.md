@@ -8,6 +8,12 @@ El trabajador mantiene el resumen `ride:{id}:matching_experience` en Redis duran
 
 El trabajador publica `request.status_changed` al cambiar la búsqueda. El cliente recupera los datos por HTTP autenticado. El estado canónico del viaje determina la asignación.
 
+## Radio de búsqueda
+
+La búsqueda automática empieza a 1 km del punto de recogida y aumenta 1 km por cada 15 segundos transcurridos, hasta 10 km. El trabajador calcula el radio al buscar nuevos candidatos y publica el radio utilizado en `search_experience`. Una recuperación del trabajador conserva la hora original de inicio. Una ampliación solicitada explícitamente mediante `user/update_trip_radius.php` establece un mínimo de búsqueda entre 1 y 10 km.
+
+La política se comprueba sin servicios externos con `php scripts/test_search_radius_policy.php` desde el repositorio del backend.
+
 ## Apertura de oferta
 
 La lista del conductor incluye `offer_id` únicamente para una oferta vigente dirigida a ese conductor. La tarjeta visible envía `POST conductor/mark_trip_offer_viewed.php` con `conductor_id`, `solicitud_id` y `offer_id`.

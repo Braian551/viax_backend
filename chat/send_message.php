@@ -14,14 +14,22 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
+header('Access-Control-Allow-Headers: Content-Type, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
     exit();
 }
 
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Allow: POST');
+    http_response_code(405);
+    echo json_encode(['success' => false, 'message' => 'Método no permitido.']);
+    exit();
+}
+
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../middleware/ChatAccess.php';
 require_once __DIR__ . '/../utils/NotificationHelper.php';
 require_once __DIR__ . '/../utils/BlockHelper.php';
 require_once __DIR__ . '/../services/RealtimeEventPublisher.php';
@@ -46,6 +54,11 @@ try {
     $solicitudId = (int) $input['solicitud_id'];
     $remitenteId = (int) $input['remitente_id'];
     $destinatarioId = (int) $input['destinatario_id'];
+    if (!is_string($input['mensaje']) || !is_string($input['tipo_remitente'])) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'message' => 'Mensaje o tipo de remitente inválido.']);
+        exit();
+    }
     $mensaje = trim($input['mensaje']);
     $tipoRemitente = $input['tipo_remitente'];
     $tipoMensaje = $input['tipo_mensaje'] ?? 'texto';
@@ -73,6 +86,7 @@ try {
     
     $database = new Database();
     $db = $database->getConnection();
+    ChatAccess::requireSender($db, $solicitudId, $remitenteId, $destinatarioId, $tipoRemitente);
     
     // Verificar que la solicitud existe y está activa
     $stmtCheck = $db->prepare("

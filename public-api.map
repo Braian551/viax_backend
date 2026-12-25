@@ -25,6 +25,14 @@
 /api/company/colombia_banks.php company/colombia_banks.php;
 /api/conductor/vehicle_catalog conductor/vehicle_catalog.php;
 /api/conductor/vehicle_catalog.php conductor/vehicle_catalog.php;
+/api/chat/send_message chat/send_message.php;
+/api/chat/send_message.php chat/send_message.php;
+/api/chat/get_messages chat/get_messages.php;
+/api/chat/get_messages.php chat/get_messages.php;
+/api/chat/mark_as_read chat/mark_as_read.php;
+/api/chat/mark_as_read.php chat/mark_as_read.php;
+/api/chat/get_unread_count chat/get_unread_count.php;
+/api/chat/get_unread_count.php chat/get_unread_count.php;
 /api/config/api_keys get_api_keys.php;
 /api/config/api_keys.php get_api_keys.php;
 /api/get_api_keys get_api_keys.php;

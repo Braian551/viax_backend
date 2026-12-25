@@ -53,7 +53,7 @@ final class TripAccess
         }
     }
 
-    public static function requireTripParticipant(PDO $db, int $tripId, array $user): void
+    public static function requireTripParticipant(PDO $db, int $tripId, array $user): array
     {
         $trip = self::loadParticipants($db, $tripId);
         $userId = (int)($user['id'] ?? 0);
@@ -66,6 +66,8 @@ final class TripAccess
         if (!$allowed) {
             sendJsonResponse(false, 'Acceso denegado a este viaje.', [], 403, 'FORBIDDEN');
         }
+
+        return $trip;
     }
 
     public static function requireRole(PDO $db, string $role, array $input, array $idFields): int

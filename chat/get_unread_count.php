@@ -14,14 +14,22 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: GET, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
+header('Access-Control-Allow-Headers: Content-Type, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
     exit();
 }
 
+if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
+    header('Allow: GET');
+    http_response_code(405);
+    echo json_encode(['success' => false, 'message' => 'Método no permitido.']);
+    exit();
+}
+
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../middleware/ChatAccess.php';
 
 try {
     $solicitudId = $_GET['solicitud_id'] ?? null;
@@ -38,6 +46,7 @@ try {
     
     $database = new Database();
     $db = $database->getConnection();
+    $participant = ChatAccess::requireParticipant($db, (int)$solicitudId, $usuarioId);
     
     // Contar mensajes no leídos dirigidos al usuario
     $stmt = $db->prepare("
@@ -45,10 +54,11 @@ try {
         FROM mensajes_chat 
         WHERE solicitud_id = ? 
         AND destinatario_id = ? 
+        AND remitente_id = ?
         AND leido = false 
         AND activo = true
     ");
-    $stmt->execute([$solicitudId, $usuarioId]);
+    $stmt->execute([$solicitudId, $usuarioId, $participant['other_id']]);
     $result = $stmt->fetch(PDO::FETCH_ASSOC);
     
     // Obtener el último mensaje
@@ -57,10 +67,13 @@ try {
         FROM mensajes_chat m
         LEFT JOIN usuarios u ON m.remitente_id = u.id
         WHERE m.solicitud_id = ? AND m.activo = true
+          AND ((m.remitente_id = ? AND m.destinatario_id = ?)
+            OR (m.remitente_id = ? AND m.destinatario_id = ?))
         ORDER BY m.fecha_creacion DESC
         LIMIT 1
     ");
-    $stmtLast->execute([$solicitudId]);
+    $stmtLast->execute([$solicitudId, $participant['id'], $participant['other_id'],
+        $participant['other_id'], $participant['id']]);
     $ultimoMensaje = $stmtLast->fetch(PDO::FETCH_ASSOC);
     
     echo json_encode([

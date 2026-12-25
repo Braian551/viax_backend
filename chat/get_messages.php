@@ -20,14 +20,22 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: GET, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
+header('Access-Control-Allow-Headers: Content-Type, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
     exit();
 }
 
+if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
+    header('Allow: GET');
+    http_response_code(405);
+    echo json_encode(['success' => false, 'message' => 'Método no permitido.']);
+    exit();
+}
+
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../middleware/ChatAccess.php';
 
 try {
     $solicitudId = $_GET['solicitud_id'] ?? null;
@@ -57,6 +65,7 @@ try {
     
     $database = new Database();
     $db = $database->getConnection();
+    $participant = ChatAccess::requireParticipant($db, (int)$solicitudId, $usuarioId);
     
     // Construir query base
     $sql = "
@@ -76,9 +85,12 @@ try {
         FROM mensajes_chat m
         LEFT JOIN usuarios u ON m.remitente_id = u.id
         WHERE m.solicitud_id = ? AND m.activo = true
+          AND ((m.remitente_id = ? AND m.destinatario_id = ?)
+            OR (m.remitente_id = ? AND m.destinatario_id = ?))
     ";
     
-    $params = [$solicitudId];
+    $params = [$solicitudId, $participant['id'], $participant['other_id'],
+        $participant['other_id'], $participant['id']];
     
     // Filtrar por ID si se especifica
     if ($desdeId) {

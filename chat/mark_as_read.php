@@ -14,14 +14,22 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
+header('Access-Control-Allow-Headers: Content-Type, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
     exit();
 }
 
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Allow: POST');
+    http_response_code(405);
+    echo json_encode(['success' => false, 'message' => 'Método no permitido.']);
+    exit();
+}
+
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../middleware/ChatAccess.php';
 
 try {
     $input = json_decode(file_get_contents('php://input'), true);
@@ -41,15 +49,16 @@ try {
     
     $database = new Database();
     $db = $database->getConnection();
+    ChatAccess::requireParticipant($db, (int)$solicitudId, $usuarioId);
     
     if ($mensajeId) {
         // Marcar solo un mensaje específico
         $stmt = $db->prepare("
             UPDATE mensajes_chat 
             SET leido = true, leido_en = CURRENT_TIMESTAMP
-            WHERE id = ? AND destinatario_id = ? AND leido = false
+            WHERE id = ? AND destinatario_id = ? AND solicitud_id = ? AND leido = false
         ");
-        $stmt->execute([$mensajeId, $usuarioId]);
+        $stmt->execute([$mensajeId, $usuarioId, $solicitudId]);
     } else {
         // Marcar todos los mensajes no leídos de la conversación
         $stmt = $db->prepare("

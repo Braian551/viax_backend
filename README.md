@@ -30,6 +30,18 @@ Backend API para la aplicación Viax.
 - `/user/create_trip_request.php` - Solicitud de viajes
 - `/conductor/vehicle_catalog.php` - Catálogo de marcas/modelos por tipo de vehículo (Colombia + vPIC)
 
+### Chat de viajes
+
+El mapa público habilita `POST /api/chat/send_message.php` y
+`POST /api/chat/mark_as_read.php`, además de `GET /api/chat/get_messages.php`
+y `GET /api/chat/get_unread_count.php`. Las rutas requieren una sesión VIAX
+y verifican que el usuario pertenezca al viaje. El envío valida también el
+destinatario, el rol y que el viaje esté activo. El cliente envía el token de
+sesión mediante `Authorization: Bearer`.
+
+La publicación en Git no activa estas rutas en producción. El procedimiento
+de despliegue debe actualizar el mapa de Nginx desde `public-api.map`.
+
 ## 🛠️ Comandos Útiles
 
 ```bash

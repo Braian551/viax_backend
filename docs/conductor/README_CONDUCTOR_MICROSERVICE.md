@@ -558,3 +558,26 @@ El perfil devuelve `estado_operativo`, `documentos_pendientes` y `documentos_ven
 Los perfiles históricos con indicadores contradictorios quedan pendientes de revisión. No se aprueban automáticamente ni se modifican registros al consultar el perfil. La prueba local de la evaluación se ejecuta con `php scripts/check_driver_verification.php` desde el repositorio del backend.
 
 La empresa puede actualizar los datos de licencia, vehículo y documentos de sus conductores vinculados mediante la acción `actualizar_datos` de `company/conductores_documentos.php`. Los archivos se cargan desde el perfil del conductor. Un cambio de datos reinicia la aprobación y la disponibilidad y genera una notificación para el conductor.
+
+## Recordatorios de documentos
+
+El proceso `workers/driver_document_reminder_worker.php` revisa cada hora los
+perfiles activos de conductores y de clientes con registro de conductor.
+Mientras falten datos o haya documentos vencidos, crea un aviso en la bandeja
+del usuario como máximo una vez cada 24 horas. Intenta enviarlo por push y,
+si no se entrega, usa el correo registrado cuando las preferencias de correo
+y avisos del sistema lo permiten. Los perfiles completos pendientes de revisión
+no reciben estos recordatorios. La revisión no modifica la aprobación.
+
+El proceso requiere las tablas y la función de notificaciones de la migración
+027, la configuración habitual de push y correo, y un supervisor activo.
+La configuración de ejemplo está en
+`workers/supervisor_driver_document_reminder.conf`. Tras instalarla en
+Supervisor, recarga la configuración y comprueba el estado del programa
+`viax_driver_document_reminder`. El proceso arranca con una revisión inicial.
+Los fallos del envío externo se registran sin incluir el correo ni los datos
+del documento. El siguiente aviso se genera al cumplirse el intervalo si el
+problema persiste.
+
+La opción `--once` ejecuta una revisión y termina. Puede crear avisos y enviar
+mensajes reales, por lo que debe usarse solo en un entorno autorizado.

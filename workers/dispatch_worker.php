@@ -900,6 +900,7 @@ while (true) {
 
         $searchStartMs = nowMs();
         $rankedAll = buildRankedDrivers($db, $ride, $searchRadiusKm);
+        $redis->del('dispatch:ride_error:' . $requestId);
         $rankedAll = filterEligibleOffers($redis, $requestId, $rankedAll, false);
         SearchLifecycle::observe($redis, $requestId, count($rankedAll) > 0);
         $searchLatencyMs = max(0, nowMs() - $searchStartMs);
@@ -1182,8 +1183,15 @@ while (true) {
         }
     } catch (Throwable $e) {
         error_log('[dispatch_worker] ' . $e->getMessage());
+        if ($singleRequestId !== null) {
+            try {
+                $redis->setex('dispatch:ride_error:' . $singleRequestId, 30, 'retrying');
+            } catch (Throwable $ignored) {
+                // El error original permanece en el registro del trabajador.
+            }
+        }
         writeDispatchLog([
-            'trip_id' => null,
+            'trip_id' => $singleRequestId,
             'drivers_found' => 0,
             'drivers_offered' => 0,
             'driver_accepted' => null,

@@ -164,7 +164,7 @@ class RideMatchingService
 
         $placeholders = implode(',', array_fill(0, count($ids), '?'));
 
-        $query = "\n            SELECT\n                u.id,\n                u.nombre,\n                u.apellido,\n                u.telefono,\n                u.foto_perfil,\n                u.empresa_id,\n                dc.vehiculo_tipo,\n                dc.calificacion_promedio,\n                COALESCE(dc.calificacion_promedio, 4.5) AS rating,\n                COALESCE(dc.total_viajes, 0) AS total_viajes,\n                COALESCE(dc.viajes_aceptados, 0) AS viajes_aceptados\n            FROM usuarios u\n            INNER JOIN detalles_conductor dc ON dc.usuario_id = u.id\n            WHERE u.id IN ($placeholders)\n              AND u.es_activo = 1\n              AND dc.disponible = 1\n        ";
+        $query = "\n            SELECT\n                u.id,\n                u.nombre,\n                u.apellido,\n                u.telefono,\n                u.foto_perfil,\n                u.empresa_id,\n                dc.vehiculo_tipo,\n                dc.calificacion_promedio,\n                COALESCE(dc.calificacion_promedio, 4.5) AS rating,\n                COALESCE(dc.total_viajes, 0) AS total_viajes,\n                to_jsonb(dc)->>'viajes_aceptados' AS viajes_aceptados\n            FROM usuarios u\n            INNER JOIN detalles_conductor dc ON dc.usuario_id = u.id\n            WHERE u.id IN ($placeholders)\n              AND u.es_activo = 1\n              AND dc.disponible = 1\n        ";
 
         // La misma verificación que habilita al conductor determina su elegibilidad.
         $query .= " AND u.tipo_usuario = 'conductor' AND " . DriverVerification::sqlEligible('dc');
@@ -201,8 +201,9 @@ class RideMatchingService
         $metaById = [];
         foreach ($rows as $r) {
             $total = max(1, (int)$r['total_viajes']);
-            $accepted = max(0, (int)$r['viajes_aceptados']);
-            $acceptance = min(1.0, $accepted / $total);
+            // Algunas instalaciones no tienen la columna histórica de aceptaciones.
+            $accepted = $r['viajes_aceptados'] ?? null;
+            $acceptance = is_numeric($accepted) ? min(1.0, max(0, (int)$accepted) / $total) : null;
 
             $metaById[(int)$r['id']] = [
                 'rating' => (float)$r['rating'],
@@ -269,13 +270,16 @@ class RideMatchingService
             $cancelRate = 0.0;
             $recentTrips = 0;
             if (is_array($statsRaw) && !empty($statsRaw)) {
+                if (isset($statsRaw['acceptance_rate']) && is_numeric($statsRaw['acceptance_rate'])) {
+                    $acceptance = max(0.0, min(1.0, (float)$statsRaw['acceptance_rate']));
+                }
                 $rejectionRate = isset($statsRaw['rejection_rate']) ? max(0.0, min(1.0, (float)$statsRaw['rejection_rate'])) : 0.0;
                 $cancelRate = isset($statsRaw['cancel_rate']) ? max(0.0, min(1.0, (float)$statsRaw['cancel_rate'])) : 0.0;
                 $recentTrips = isset($statsRaw['recent_trips']) ? max(0, (int)$statsRaw['recent_trips']) : 0;
             }
 
-            if ($cancelRate <= 0.0) {
-                // Fallback simple con datos agregados existentes.
+            if ($cancelRate <= 0.0 && $acceptance !== null) {
+                // Estimación alternativa solo cuando existe una tasa de aceptación.
                 $cancelRate = max(0.0, min(1.0, (1.0 - $acceptance) * 0.5));
             }
 
@@ -303,7 +307,7 @@ class RideMatchingService
 
             // Normalizar ETA en rango [0,1] (mejor ETA => mayor score).
             $etaScore = 1.0 - min(1800.0, (float)$etaSec) / 1800.0;
-            $acceptanceScore = max(0.0, min(1.0, $acceptance));
+            $acceptanceScore = max(0.0, min(1.0, (float)($acceptance ?? 0.0)));
             $ratingScore = max(0.0, min(1.0, $rating / 5.0));
             $idleScore = max(0.0, min(1.0, $idleWeight));
 
@@ -419,7 +423,8 @@ class RideMatchingService
 
             $ratingScore = max(0.0, min(1.0, ((float)($meta['rating'] ?? 4.5)) / 5.0));
             $acceptanceScore = max(0.0, min(1.0, (float)($meta['acceptance_rate'] ?? 0.0)));
-            $cancelPenalty = max(0.0, min(1.0, (1.0 - $acceptanceScore) * 0.5));
+            $cancelPenalty = isset($meta['acceptance_rate'])
+                ? max(0.0, min(1.0, (1.0 - $acceptanceScore) * 0.5)) : 0.0;
 
             $score =
                 ($ratingScore * self::RATING_WEIGHT) +

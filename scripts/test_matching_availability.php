@@ -80,4 +80,20 @@ $staleRedis = new class {
     public function exists(string $key): bool { return false; }
 };
 checkMatching(!RideMatchingService::availableForDispatch($db, $staleRedis, 1, null), 'No ofrece a una presencia vencida');
+// La selección debe poder consultar una instalación sin la columna opcional.
+$cacheAttempted = new ReflectionProperty(Cache::class, 'attempted');
+$cacheAttempted->setValue(null, true);
+$rankDatabase = new class extends PDO {
+    public string $query = '';
+    public function __construct() {}
+    public function prepare(string $query, array $options = []): PDOStatement|false
+    {
+        $this->query = $query;
+        return new MatchingTestStatement([]);
+    }
+};
+RideMatchingService::rankCandidatesFromIds($rankDatabase, 6.2527, -75.5385, [1]);
+checkMatching(str_contains($rankDatabase->query, "to_jsonb(dc)->>'viajes_aceptados'"), 'Lee la estadística opcional sin exigir la columna');
+checkMatching(!str_contains($rankDatabase->query, 'dc.viajes_aceptados'), 'No referencia una columna opcional directamente');
+
 echo "Reglas de tipo y disponibilidad verificadas.\n";

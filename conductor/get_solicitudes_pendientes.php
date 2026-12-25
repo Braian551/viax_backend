@@ -378,10 +378,11 @@ try {
     $solicitudes = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
     $managedWaiting = false;
+    $dispatchRetrying = false;
     // Filtro adicional en Redis para bloquear rechazos por ride incluso tras reconexión.
     try {
         if ($redis && !empty($solicitudes)) {
-            $solicitudes = array_values(array_filter($solicitudes, static function (array $solicitud) use ($redis, $conductorId, &$managedWaiting): bool {
+            $solicitudes = array_values(array_filter($solicitudes, static function (array $solicitud) use ($redis, $conductorId, &$managedWaiting, &$dispatchRetrying): bool {
                 $rideId = isset($solicitud['id']) ? (int)$solicitud['id'] : 0;
                 if ($rideId <= 0) {
                     return false;
@@ -391,6 +392,9 @@ try {
                 if (SearchMatchingExperience::isManaged($redis, $rideId)
                     && SearchMatchingExperience::activeOffer($redis, $rideId, $conductorId) === null) {
                     $managedWaiting = true;
+                    if ($redis->exists('dispatch:ride_error:' . $rideId)) {
+                        $dispatchRetrying = true;
+                    }
                     return false;
                 }
 
@@ -483,6 +487,7 @@ try {
         ...(!empty($data['include_search_diagnostics']) ? ['search_diagnostics' => [
             'presence_live' => DriverGeoService::hasLiveAvailability($redis, $conductorId),
             'managed_waiting' => $managedWaiting,
+            'dispatch_retrying' => $dispatchRetrying,
             'worker_signal_recent' => (bool)$redis->exists('dispatch:supervisor:heartbeat'),
         ]] : []),
     ]);

@@ -88,3 +88,8 @@ de solicitudes cercanas gestionadas sin oferta y señal reciente del supervisor.
 El supervisor actualiza su señal cada cinco segundos, con vencimiento a los
 veinte segundos. Una señal ausente puede indicar que el supervisor no está
 activo o que ejecuta una versión anterior. El diagnóstico no identifica pasajeros.
+
+El diagnóstico indica también si el despacho de una solicitud cercana está
+reintentando tras un error. El identificador y el detalle técnico se conservan
+en los registros del trabajador. La clasificación admite instalaciones sin
+la columna histórica de aceptaciones y usa la tasa de Redis cuando está disponible.

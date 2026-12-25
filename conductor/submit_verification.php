@@ -11,6 +11,7 @@ header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 require_once __DIR__ . '/../middleware/ConductorWriteAccess.php';
 require_once __DIR__ . '/../services/DriverVerification.php';
+require_once __DIR__ . '/../utils/NotificationHelper.php';
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -27,7 +28,7 @@ try {
     $database = new Database();
     $db = $database->getConnection();
 
-    // Get JSON input
+    // Leer los datos JSON recibidos.
     $input = json_decode(file_get_contents('php://input'), true);
     
     if (!$input) {
@@ -61,7 +62,7 @@ try {
         exit();
     }
 
-    // Update verification status
+    // Actualizar el estado de verificación.
     $updateQuery = "UPDATE detalles_conductor 
                     SET estado_verificacion = 'en_revision',
                         estado_aprobacion = 'pendiente', aprobado = 0, disponible = 0,
@@ -73,7 +74,7 @@ try {
     $updateStmt->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
     $updateStmt->execute();
 
-    // Log the submission
+    // Registrar el envío en la auditoría.
     $logQuery = "INSERT INTO logs_auditoria (
                     usuario_id, 
                     accion, 
@@ -97,6 +98,21 @@ try {
         $logStmt->execute();
     } catch (PDOException $logError) {
         error_log('No se pudo registrar la auditoría del envío de verificación.');
+    }
+
+    try {
+        $admins = $db->query(
+            "SELECT id FROM usuarios WHERE tipo_usuario IN ('admin', 'administrador')
+             AND status = 'active' AND es_activo = 1"
+        )->fetchAll(PDO::FETCH_COLUMN);
+        foreach ($admins as $adminId) {
+            NotificationHelper::crear(
+                (int) $adminId, 'driver_verification_submitted', 'Perfil para verificar',
+                'Un conductor envió su perfil para revisión.', 'conductor', $conductor_id
+            );
+        }
+    } catch (Throwable $notificationError) {
+        error_log('[submit_verification] No se pudo notificar al equipo administrador.');
     }
 
     echo json_encode([

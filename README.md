@@ -98,3 +98,7 @@ la entrega con Brevo. No cambies la configuración de TRACON.
 
 Propiedad de **Braian Andres Oquendo Durango**.
 Todos los derechos reservados.
+
+## Notificaciones push
+
+Consulta [configuración y diagnóstico de FCM](docs/push-notifications.md).

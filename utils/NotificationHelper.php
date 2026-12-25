@@ -57,7 +57,9 @@ class NotificationHelper {
         try {
             $conn = self::getConnection();
             
-            $query = "SELECT crear_notificacion(:usuario_id, :tipo, :titulo, :mensaje, :ref_tipo, :ref_id, :data) as id";
+            $query = "SELECT crear_notificacion(CAST(:usuario_id AS INTEGER), CAST(:tipo AS VARCHAR),
+                      CAST(:titulo AS VARCHAR), CAST(:mensaje AS TEXT), CAST(:ref_tipo AS VARCHAR),
+                      CAST(:ref_id AS INTEGER), CAST(:data AS JSONB)) as id";
             $stmt = $conn->prepare($query);
             $stmt->bindValue(':usuario_id', $usuarioId, PDO::PARAM_INT);
             $stmt->bindValue(':tipo', $tipo);
@@ -79,15 +81,18 @@ class NotificationHelper {
                         $tipo,
                         $titulo,
                         $mensaje,
-                        $data
+                        array_merge($data, [
+                            'referencia_tipo' => $referenciaTipo,
+                            'referencia_id' => $referenciaId,
+                        ])
                     );
-                } catch (Exception $pushError) {
-                    error_log('Error enviando push: ' . $pushError->getMessage());
+                } catch (Throwable $pushError) {
+                    error_log('[push] Error enviando notificación: ' . get_class($pushError));
                 }
             }
 
             return $notificationId > 0 ? $notificationId : false;
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             error_log("Error creando notificación: " . $e->getMessage());
             return false;
         }

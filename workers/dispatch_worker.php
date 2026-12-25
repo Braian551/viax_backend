@@ -9,6 +9,7 @@ require_once __DIR__ . '/../services/driver_service.php';
 require_once __DIR__ . '/../services/trip_state_machine.php';
 require_once __DIR__ . '/../services/RealtimeEventPublisher.php';
 require_once __DIR__ . '/../services/SearchPresence.php';
+require_once __DIR__ . '/../utils/TripOfferPushQueue.php';
 
 const DISPATCH_QUEUE_KEY = 'dispatch:trip_queue';
 const DISPATCH_QUEUE_FALLBACK = 'ride_requests_queue';
@@ -641,7 +642,8 @@ function tryOfferDriver($redis, int $requestId, int $driverId, bool $ignoreRejec
     $offeredAt = function_exists('now_colombia')
         ? now_colombia()->format('c')
         : (new DateTime('now', new DateTimeZone('America/Bogota')))->format('c');
-    $redis->setex('ride:' . $requestId . ':offer_ts:' . $driverId, 120, (string)nowMs());
+    $offerTimestamp = nowMs();
+    $redis->setex('ride:' . $requestId . ':offer_ts:' . $driverId, 120, (string)$offerTimestamp);
     $redis->setex('ride:' . $requestId . ':current_driver', CURRENT_DRIVER_TTL_SEC, (string)$driverId);
     setDriverOfferStatus($redis, $requestId, $driverId, 'pending', [
         'offered_at' => $offeredAt,
@@ -658,6 +660,11 @@ function tryOfferDriver($redis, int $requestId, int $driverId, bool $ignoreRejec
     ], JSON_UNESCAPED_UNICODE), 30);
 
     sendTripRequestToDriver($redis, $driverId, $requestId, $offeredAt);
+    try {
+        TripOfferPushQueue::enqueue($redis, $requestId, $driverId, $offerTimestamp, time() + OFFER_TIMEOUT_SEC);
+    } catch (Throwable $error) {
+        error_log('[dispatch_worker] No se pudo encolar el push de la oferta.');
+    }
 
     if (is_array($candidateMeta)) {
         upsertDriverViewing($redis, $requestId, $candidateMeta);

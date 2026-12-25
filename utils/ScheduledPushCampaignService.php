@@ -149,12 +149,12 @@ class ScheduledPushCampaignService
                 SELECT np.id
                 FROM notificaciones_push np
                 WHERE np.activo = TRUE
-                  AND np.hora_envio = :time_local::time
-                  AND (np.fecha_inicio IS NULL OR np.fecha_inicio <= :date_local::date)
-                  AND (np.fecha_fin IS NULL OR np.fecha_fin >= :date_local::date)
+                  AND np.hora_envio = CAST(:time_local AS TIME)
+                  AND (np.fecha_inicio IS NULL OR np.fecha_inicio <= CAST(:date_start AS DATE))
+                  AND (np.fecha_fin IS NULL OR np.fecha_fin >= CAST(:date_end AS DATE))
             ), claimed AS (
                 INSERT INTO notificaciones_push_ejecuciones (notificacion_push_id, slot_programado)
-                SELECT due_campaigns.id, :slot_utc::timestamp
+                SELECT due_campaigns.id, CAST(:slot_utc AS TIMESTAMP)
                 FROM due_campaigns
                 ON CONFLICT (notificacion_push_id, slot_programado) DO NOTHING
                 RETURNING notificacion_push_id
@@ -168,7 +168,8 @@ class ScheduledPushCampaignService
         $stmt = $conn->prepare($sql);
         $stmt->execute([
             ':time_local' => $context['time_local'],
-            ':date_local' => $context['date_local'],
+            ':date_start' => $context['date_local'],
+            ':date_end' => $context['date_local'],
             ':slot_utc' => $context['slot_utc'],
         ]);
 
@@ -204,10 +205,9 @@ class ScheduledPushCampaignService
 
             $createdNotifications++;
 
-            $statusStmt = $conn->prepare('SELECT push_enviada FROM notificaciones_usuario WHERE id = :id');
+            $statusStmt = $conn->prepare('SELECT CASE WHEN push_enviada THEN 1 ELSE 0 END FROM notificaciones_usuario WHERE id = :id');
             $statusStmt->execute([':id' => $notificationId]);
-            $notificationRow = $statusStmt->fetch(PDO::FETCH_ASSOC);
-            if ((bool) ($notificationRow['push_enviada'] ?? false)) {
+            if ((int) $statusStmt->fetchColumn() === 1) {
                 $deliveredPushes++;
             }
         }
@@ -253,7 +253,7 @@ class ScheduledPushCampaignService
      */
     private static function resolveTargetUserIds(PDO $conn, array $campaign): array
     {
-        $conditions = ['u.es_activo = TRUE'];
+        $conditions = ['u.es_activo = 1'];
         $params = [];
 
         $role = strtolower(trim((string) ($campaign['rol'] ?? 'todos')));

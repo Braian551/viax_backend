@@ -62,6 +62,16 @@ try {
         $plataforma = 'android';
     }
 
+    // Un token identifica una instalación: al cambiar de cuenta deja de recibir avisos de la anterior.
+    $conn->beginTransaction();
+    $lock = $conn->prepare('SELECT pg_advisory_xact_lock(hashtext(?))');
+    $lock->execute([$token]);
+    $deactivate = $conn->prepare(
+        'UPDATE tokens_push_usuario SET activo = FALSE, updated_at = NOW()
+         WHERE token = ? AND usuario_id <> ? AND activo = TRUE'
+    );
+    $deactivate->execute([$token, $usuarioId]);
+
     $stmt = $conn->prepare(
         'INSERT INTO tokens_push_usuario
          (usuario_id, token, plataforma, device_id, device_name, activo)
@@ -73,6 +83,7 @@ try {
     );
     $stmt->execute([$usuarioId, $token, $plataforma, $deviceId, $deviceName]);
     $id = (int)$stmt->fetchColumn();
+    $conn->commit();
 
     echo json_encode([
         'success' => true,
@@ -80,6 +91,9 @@ try {
         'token_id' => $id,
     ]);
 } catch (Throwable $e) {
+    if (isset($conn) && $conn instanceof PDO && $conn->inTransaction()) {
+        $conn->rollBack();
+    }
     http_response_code(500);
     echo json_encode([
         'success' => false,

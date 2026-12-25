@@ -20,6 +20,7 @@ require_once '../core/Cache.php';
 require_once '../services/driver_service.php';
 require_once __DIR__ . '/../middleware/TripAccess.php';
 require_once __DIR__ . '/../services/RealtimeEventPublisher.php';
+require_once __DIR__ . '/../utils/NotificationHelper.php';
 
 try {
     $data = json_decode(file_get_contents('php://input'), true);
@@ -129,6 +130,10 @@ try {
     }
 
     $db->commit();
+
+    if (!empty($solicitud['conductor_id'])) {
+        NotificationHelper::viajeCancelado((int) $solicitud['conductor_id'], $solicitudId, $motivo);
+    }
 
     // Limpieza de cache temporal del request/candidatos.
     Cache::set('ride_request:' . $solicitudId, '{}', 1);

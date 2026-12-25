@@ -1368,6 +1368,14 @@ try {
         exit;
     }
 
+    // Solo el cliente puede renovar la búsqueda que le pertenece.
+    if (($_GET['search_presence'] ?? '') === '1'
+        && ($user['tipo_usuario'] ?? '') === 'cliente'
+        && in_array(strtolower((string)($trip['estado'] ?? '')), ['pendiente', 'requested', 'sin_conductores', 'timeout', 'exhausted'], true)) {
+        require_once __DIR__ . '/../services/SearchPresence.php';
+        SearchPresence::touch($solicitudId);
+    }
+
     // ── Long-polling (no-op si wait_seconds == 0) ───────────────────
     $trip = waitForChange($fullStmt, $changeStmt, $trip, $sinceSignature, $waitSeconds, $solicitudId);
 

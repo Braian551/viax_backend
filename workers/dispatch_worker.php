@@ -8,6 +8,7 @@ require_once __DIR__ . '/../services/matching_service.php';
 require_once __DIR__ . '/../services/driver_service.php';
 require_once __DIR__ . '/../services/trip_state_machine.php';
 require_once __DIR__ . '/../services/RealtimeEventPublisher.php';
+require_once __DIR__ . '/../services/SearchPresence.php';
 
 const DISPATCH_QUEUE_KEY = 'dispatch:trip_queue';
 const DISPATCH_QUEUE_FALLBACK = 'ride_requests_queue';
@@ -34,6 +35,21 @@ const ACTIVE_RIDE_TTL_SEC = 14400;
 const RIDE_LOCK_KEY_PREFIX = 'lock:ride:';
 const DRIVERS_VIEWING_TTL_SEC = 120;
 const SEARCH_RADIUS_MAX_KM = 10.0;
+
+// Revisar las búsquedas abandonadas incluso mientras se espera una oferta.
+function expireSearchesPeriodically(PDO $db, $redis): void
+{
+    static $lastCheck = 0;
+    if (time() - $lastCheck < 10) {
+        return;
+    }
+    $lastCheck = time();
+    try {
+        SearchPresence::expire($db, $redis);
+    } catch (Throwable $e) {
+        error_log('[dispatch_worker][search_presence] ' . $e->getMessage());
+    }
+}
 
 function nowMs(): int
 {
@@ -694,7 +710,21 @@ function waitForAcceptance(PDO $db, $redis, int $requestId, int $driverId, int $
     $offerTsMs = is_string($offerTsRaw) && is_numeric($offerTsRaw) ? (int)$offerTsRaw : nowMs();
 
     while (time() < $deadline) {
+        expireSearchesPeriodically($db, $redis);
         refreshTripProcessLock($redis, $requestId);
+
+        // Una cancelación detiene también una oferta que ya estaba en espera.
+        $stmt = $db->prepare('SELECT estado FROM solicitudes_servicio WHERE id = :id LIMIT 1');
+        $stmt->execute([':id' => $requestId]);
+        $estado = strtolower((string)($stmt->fetchColumn() ?: ''));
+        if (in_array($estado, ['cancelada', 'cancelado'], true) || $estado === '') {
+            return [
+                'accepted' => false,
+                'rejected' => false,
+                'accept_time_ms' => max(0, nowMs() - $offerTsMs),
+                'status' => 'cancelled',
+            ];
+        }
 
         $tripLockOwnerRaw = $redis->get('trip_lock:' . $requestId);
         if (is_string($tripLockOwnerRaw) && (int)$tripLockOwnerRaw > 0 && (int)$tripLockOwnerRaw !== $driverId) {
@@ -743,9 +773,6 @@ function waitForAcceptance(PDO $db, $redis, int $requestId, int $driverId, int $
             ];
         }
 
-        $stmt = $db->prepare('SELECT estado FROM solicitudes_servicio WHERE id = :id LIMIT 1');
-        $stmt->execute([':id' => $requestId]);
-        $estado = strtolower((string)($stmt->fetchColumn() ?: ''));
         if (in_array($estado, ['aceptada', 'asignado', 'driver_assigned'], true)) {
             if (!tryAcquireTripLock($redis, $requestId, $driverId)) {
                 return [
@@ -796,6 +823,7 @@ $db = $database->getConnection();
 
 while (true) {
     try {
+        expireSearchesPeriodically($db, $redis);
         $entry = $redis->brPop([DISPATCH_QUEUE_KEY, DISPATCH_QUEUE_FALLBACK], 3);
         if (!is_array($entry) || !isset($entry[1])) {
             continue;
@@ -829,6 +857,7 @@ while (true) {
         $cityId = DriverGeoService::getCityIdFromCoordinates((float)$ride['latitud_recogida'], (float)$ride['longitud_recogida']);
         $searchLatencyTotalMs = 0;
         $searchAttempts = 0;
+        $nextStateCheck = 0;
 
         // Reabrir estados recuperables recientes sin romper asignaciones existentes.
         $estadoRide = strtolower(trim((string)($ride['estado'] ?? '')));
@@ -900,6 +929,15 @@ while (true) {
         $redis->expire('trip:offered_drivers:' . $requestId, 600);
 
         while (!$accepted && time() < $dispatchDeadline && $offersSentForTrip < MAX_OFFERS_PER_TRIP) {
+            expireSearchesPeriodically($db, $redis);
+            if (time() >= $nextStateCheck) {
+                $currentRide = fetchRideRequest($db, $requestId);
+                if (!$currentRide || !isRequestStillPending($currentRide)) {
+                    $assignedElsewhere = true;
+                    break;
+                }
+                $nextStateCheck = time() + 2;
+            }
             refreshTripProcessLock($redis, $requestId);
             $ignoreRejectedDrivers = shouldIgnoreRejectedDrivers($ride);
 
@@ -1019,7 +1057,7 @@ while (true) {
                     setUiMessage($redis, $requestId, $driverName . ' no pudo aceptar el viaje', 120);
                 }
 
-                if ($attemptStatus === 'accepted_other') {
+                if (in_array($attemptStatus, ['accepted_other', 'cancelled'], true)) {
                     $assignedElsewhere = true;
                     break;
                 }

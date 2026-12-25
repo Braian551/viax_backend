@@ -69,11 +69,18 @@ try {
     
     // Verificar que la solicitud puede ser cancelada
     // Estados cancelables: pendiente, aceptada, conductor_asignado
-        $estadosCancelables = ['pendiente', 'aceptada', 'conductor_asignado', 'conductor_llego'];
+        $estadosCancelables = ['pendiente', 'requested', 'sin_conductores', 'timeout', 'exhausted', 'aceptada', 'conductor_asignado', 'conductor_llego'];
     if (!in_array($solicitud['estado'], $estadosCancelables)) {
         throw new Exception('La solicitud no puede ser cancelada en su estado actual: ' . $solicitud['estado']);
     }
     
+    // La salida automática de la búsqueda nunca cancela un viaje ya asignado.
+    if (($data['solo_busqueda'] ?? false) === true
+        && (!in_array(strtolower((string)$solicitud['estado']), ['pendiente', 'requested', 'sin_conductores', 'timeout', 'exhausted'], true)
+            || !empty($solicitud['conductor_id']))) {
+        throw new Exception('La búsqueda ya no está pendiente');
+    }
+
     // Si hay un conductor asignado, liberarlo y actualizar la asignación
     if ($solicitud['conductor_id']) {
         // Marcar la asignación como cancelada

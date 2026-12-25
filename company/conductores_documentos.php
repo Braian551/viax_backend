@@ -54,6 +54,13 @@ try {
         throw new Exception('Método no permitido');
     }
 
+} catch (PDOException $e) {
+    http_response_code(500);
+    error_log('Error de base de datos al gestionar conductores. Código: ' . $e->getCode());
+    echo json_encode([
+        'success' => false,
+        'message' => 'No se pudo actualizar la solicitud del conductor. Inténtalo de nuevo.'
+    ], JSON_UNESCAPED_UNICODE);
 } catch (Exception $e) {
     http_response_code(400);
     echo json_encode([
@@ -108,7 +115,7 @@ function handleGet($db) {
 
     $stateSql = DriverVerification::sqlState('dc');
 
-    // Query para estadísticas de la empresa
+    // Consulta de estadísticas de la empresa
     // Incluye tanto conductores como clientes que tienen solicitud de vinculación pendiente
     $stats_sql = "SELECT 
                     COUNT(DISTINCT u.id) as total,
@@ -160,7 +167,7 @@ function handleGet($db) {
         'solicitudes_pendientes' => intval($solicitudesPendientes),
     ];
 
-    // Construir query principal
+    // Construir la consulta principal
     // Acepta conductores vinculados O cualquier usuario (cliente/conductor) con solicitud pendiente
     $where_clauses = [];
     
@@ -199,7 +206,7 @@ function handleGet($db) {
     $where_sql = implode(' AND ', $where_clauses);
     $offset = ($page - 1) * $per_page;
 
-    // Query para contar total
+    // Consulta para contar el total
     $count_sql = "SELECT COUNT(DISTINCT u.id) as total 
                   FROM usuarios u
                   LEFT JOIN detalles_conductor dc ON u.id = dc.usuario_id
@@ -212,7 +219,7 @@ function handleGet($db) {
     $stmt->execute();
     $total_conductores = $stmt->fetch(PDO::FETCH_ASSOC)['total'];
 
-    // Query principal
+    // Consulta principal
     $sql = "SELECT 
                 dc.*,
                 u.id as usuario_id,
@@ -269,7 +276,7 @@ function handleGet($db) {
         $completos = $totalRequired - count($pendientes);
 
         // Determinar si es solicitud pendiente o conductor vinculado
-        // Only mark as pending if the state is actually 'pendiente'
+        // Marcar como pendiente solo si ese es el estado de la solicitud
         $esSolicitudPendiente = !empty($row['solicitud_id']) && $row['estado_solicitud'] === 'pendiente';
         $estaVinculado = $row['empresa_id'] == $empresa_id;
 
@@ -400,7 +407,7 @@ function handlePost($db, $sessionUser) {
         throw new DomainException('Indica el motivo del rechazo.');
     }
 
-    // Map simple actions to specific ones
+    // Convertir las acciones breves en acciones específicas
     if ($accion === 'aprobar') {
         $accion = 'aprobar_documentos';
     } elseif ($accion === 'rechazar') {
@@ -503,7 +510,7 @@ function handlePost($db, $sessionUser) {
             $solicitudId = $solicitudStmt->fetchColumn();
             
             if (!$solicitudId) {
-                // Debugging: Check if a request exists in ANY state
+                // Comprobar si existe una solicitud en cualquier estado
                 $debugQuery = "SELECT estado FROM solicitudes_vinculacion_conductor 
                                WHERE conductor_id = :conductor_id AND empresa_id = :empresa_id";
                 $debugStmt = $db->prepare($debugQuery);
@@ -533,7 +540,7 @@ function handlePost($db, $sessionUser) {
                 throw new Exception($resultado['message']);
             }
 
-            // 2. ACTUALIZAR ESTADO DE VERIFICACIÓN DEL CONDUCTOR (CRITICAL FIX)
+            // 2. Actualizar el estado de verificación del conductor
             // Si la empresa aprueba la vinculación, asumimos que verificó manual o visualmente al conductor
             $checkQuery = "SELECT COUNT(*) FROM detalles_conductor WHERE usuario_id = :conductor_id";
             $checkStmt = $db->prepare($checkQuery);
@@ -564,7 +571,7 @@ function handlePost($db, $sessionUser) {
             $updateUser = "UPDATE usuarios SET es_verificado = 1, es_activo = 1, tipo_usuario = 'conductor' WHERE id = :conductor_id";
             $db->prepare($updateUser)->execute([':conductor_id' => $conductor_id]);
             
-            // 4. PREPARAR DATOS PARA EMAIL (CRITICAL FIX: Fetch real data)
+            // 4. Preparar los datos del correo
             try {
                 // Obtener datos del conductor y sus documentos
                 $stmt = $db->prepare("
@@ -590,19 +597,16 @@ function handlePost($db, $sessionUser) {
 
                     require_once __DIR__ . '/../utils/Mailer.php';
                     
-                    // Asegurarnos de usar una función que acepte detalles de empresa si Mailer la tiene, 
-                    // o inyectarlos en el cuerpo. Por ahora usamos la standard pero con datos reales.
-                    // TODO: Si sendConductorApprovedEmail no soporta logo de empresa, deberíamos actualizar Mailer.php también.
-                    // Asumiremos que Mailer.php necesita update o ya lo tiene.
+                    // El correo recibe los datos de la empresa.
                     Mailer::sendConductorApprovedEmail(
                         $conductorData['email'], 
                         $nombreCompleto, 
                         $documentos,
-                        $empresaData // Passing company data array
+                        $empresaData // Datos de la empresa
                     );
                 }
             } catch (Exception $mailError) {
-                // Log error but don't fail transaction
+                // Registrar el error sin interrumpir la transacción
                 error_log("Error enviando email conductor: " . get_class($mailError));
             }
 
@@ -709,7 +713,7 @@ function handlePost($db, $sessionUser) {
             
         } elseif ($accion === 'aprobar_documentos') {
             // Aprobar documentos de conductor ya vinculado
-            // First check if detalles_conductor exists for this user
+            // Comprobar si existe el perfil del conductor
             $checkQuery = "SELECT COUNT(*) FROM detalles_conductor WHERE usuario_id = :conductor_id";
             $checkStmt = $db->prepare($checkQuery);
             $checkStmt->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
@@ -717,7 +721,7 @@ function handlePost($db, $sessionUser) {
             $exists = $checkStmt->fetchColumn() > 0;
             
             if (!$exists) {
-                // Create detalles_conductor record
+                // Crear el perfil del conductor
                 $insertQuery = "INSERT INTO detalles_conductor (
                                     usuario_id, 
                                     estado_verificacion,
@@ -740,7 +744,7 @@ function handlePost($db, $sessionUser) {
                 $insertStmt->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
                 $insertStmt->execute();
             } else {
-                // Update existing record with all approval flags
+                // Actualizar los indicadores de aprobación del perfil
                 $updateQuery = "UPDATE detalles_conductor 
                                SET estado_verificacion = 'aprobado',
                                    estado_aprobacion = 'aprobado',
@@ -761,15 +765,19 @@ function handlePost($db, $sessionUser) {
             $activarStmt->execute();
 
             // También aprobar cualquier solicitud pendiente para mantener consistencia
-            $approveReqQuery = "UPDATE solicitudes_vinculacion_conductor 
-                               SET estado = 'aprobada', actualizado_en = NOW() 
+            $approveReqQuery = "UPDATE solicitudes_vinculacion_conductor
+                               SET estado = 'aprobada', procesado_por = :procesado_por, procesado_en = NOW()
                                WHERE conductor_id = :conductor_id AND empresa_id = :empresa_id AND estado = 'pendiente'";
             $approveReqStmt = $db->prepare($approveReqQuery);
-            $approveReqStmt->execute([':conductor_id' => $conductor_id, ':empresa_id' => $empresa_id]);
+            $approveReqStmt->execute([
+                ':conductor_id' => $conductor_id,
+                ':empresa_id' => $empresa_id,
+                ':procesado_por' => $procesado_por,
+            ]);
             
-            // Enviar correo de aprobación con branding de empresa
+            // Enviar el correo de aprobación con los datos de la empresa
             try {
-                // Fetch conductor data with correct fields
+                // Obtener los datos del conductor
                 $stmt = $db->prepare("
                     SELECT u.email, u.nombre, u.apellido, dc.licencia_conduccion, dc.vehiculo_placa
                     FROM usuarios u
@@ -779,7 +787,7 @@ function handlePost($db, $sessionUser) {
                 $stmt->execute([':id' => $conductor_id]);
                 $conductorData = $stmt->fetch(PDO::FETCH_ASSOC);
 
-                // Fetch company data for branding
+                // Obtener los datos de la empresa para el correo
                 $stmtEmp = $db->prepare("SELECT nombre AS nombre_empresa, logo_url FROM empresas_transporte WHERE id = :id");
                 $stmtEmp->execute([':id' => $empresa_id]);
                 $empresaData = $stmtEmp->fetch(PDO::FETCH_ASSOC);
@@ -833,7 +841,7 @@ function handlePost($db, $sessionUser) {
             
         } elseif ($accion === 'rechazar_documentos') {
             // Rechazar documentos
-            // First check if detalles_conductor exists for this user
+            // Comprobar si existe el perfil del conductor
             $checkQuery = "SELECT COUNT(*) FROM detalles_conductor WHERE usuario_id = :conductor_id";
             $checkStmt = $db->prepare($checkQuery);
             $checkStmt->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
@@ -855,7 +863,7 @@ function handlePost($db, $sessionUser) {
                 $insertStmt->bindParam(':razon', $razon, PDO::PARAM_STR);
                 $insertStmt->execute();
             } else {
-                // Update existing record
+                // Actualizar el perfil existente
                 $updateQuery = "UPDATE detalles_conductor 
                                SET estado_verificacion = 'rechazado',
                                    estado_aprobacion = 'rechazado',
@@ -884,7 +892,7 @@ function handlePost($db, $sessionUser) {
                     Mailer::sendConductorRejectedEmail($conductorData['email'], $nombreCompleto, [], $razon);
                 }
             } catch (Exception $mailError) {
-                // Log error but don't fail transaction
+                // Registrar el error sin interrumpir la transacción
                 error_log("Error enviando email de rechazo: " . get_class($mailError));
             }
 
@@ -1046,8 +1054,10 @@ function handlePost($db, $sessionUser) {
             ]);
         }
         
-    } catch (Exception $e) {
-        $db->rollBack();
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) {
+            $db->rollBack();
+        }
         throw $e;
     }
 }

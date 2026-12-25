@@ -9,6 +9,7 @@
 
 require_once '../config/database.php';
 require_once __DIR__ . '/../utils/CommissionDebt.php';
+require_once __DIR__ . '/../middleware/SessionAccess.php';
 
 
 header('Content-Type: application/json');
@@ -19,10 +20,15 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: GET, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
+header('Access-Control-Allow-Headers: Content-Type, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
+    exit();
+}
+
+if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
+    http_response_code(405);
     exit();
 }
 
@@ -38,15 +44,20 @@ try {
     
     $database = new Database();
     $db = $database->getConnection();
+    $user = SessionAccess::requireUser($db);
+    $companyId = (int)($user['empresa_id'] ?? 0);
+    if ($user['tipo_usuario'] !== 'empresa' || $companyId <= 0) {
+        sendJsonResponse(false, 'Acceso denegado.', [], 403);
+    }
     $completedStates = "'completada', 'completado', 'entregado', 'finalizada', 'finalizado'";
 
 
-    $stmtConductor = $db->prepare("SELECT id, empresa_id FROM usuarios WHERE id = :id AND tipo_usuario = 'conductor' LIMIT 1");
-    $stmtConductor->execute([':id' => $conductorId]);
+    $stmtConductor = $db->prepare("SELECT id, empresa_id FROM usuarios WHERE id = :id AND tipo_usuario = 'conductor' AND empresa_id = :empresa_id LIMIT 1");
+    $stmtConductor->execute([':id' => $conductorId, ':empresa_id' => $companyId]);
     $conductor = $stmtConductor->fetch(PDO::FETCH_ASSOC);
 
     if (!$conductor) {
-        throw new Exception('Conductor no encontrado');
+        sendJsonResponse(false, 'Acceso denegado.', [], 403);
     }
 
     $debt = CommissionDebt::summary($db, $conductorId);

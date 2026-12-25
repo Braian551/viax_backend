@@ -115,8 +115,10 @@
 /api/company/platform_debt_context.php company/panel_reads.php;
 /api/company/get_debtors company/panel_reads.php;
 /api/company/get_debtors.php company/panel_reads.php;
-/api/company/debt_payment_reports company/panel_reads.php;
-/api/company/debt_payment_reports.php company/panel_reads.php;
+/api/company/debt_payment_reports company/debt_payment_reports.php;
+/api/company/debt_payment_reports.php company/debt_payment_reports.php;
+/api/company/get_conductor_transactions company/get_conductor_transactions.php;
+/api/company/get_conductor_transactions.php company/get_conductor_transactions.php;
 /api/company/reports company/panel_reads.php;
 /api/company/reports.php company/panel_reads.php;
 /api/company/reports_pdf company/panel_reads.php;
@@ -147,6 +149,10 @@
 /api/conductor/get_historial.php conductor/get_historial.php;
 /api/conductor/get_ganancias conductor/get_ganancias.php;
 /api/conductor/get_ganancias.php conductor/get_ganancias.php;
+/api/conductor/debt_payment_context conductor/debt_payment_context.php;
+/api/conductor/debt_payment_context.php conductor/debt_payment_context.php;
+/api/conductor/report_debt_payment conductor/report_debt_payment.php;
+/api/conductor/report_debt_payment.php conductor/report_debt_payment.php;
 /api/auth/check_device auth/check_device.php;
 /api/auth/check_device.php auth/check_device.php;
 /api/auth/check_user auth/check_user.php;

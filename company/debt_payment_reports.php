@@ -7,7 +7,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -16,6 +16,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 
 require_once '../config/database.php';
 require_once __DIR__ . '/../utils/CommissionDebt.php';
+require_once __DIR__ . '/../middleware/SessionAccess.php';
 require_once '../utils/NotificationHelper.php';
 require_once '../utils/Mailer.php';
 require_once '../utils/SensitiveDataCrypto.php';
@@ -93,9 +94,15 @@ function sendConductorPaymentEmail(array $conductor, string $subject, string $me
 try {
     $database = new Database();
     $db = $database->getConnection();
+    $user = SessionAccess::requireUser($db);
+    $companyId = (int)($user['empresa_id'] ?? 0);
+    if ($user['tipo_usuario'] !== 'empresa' || $companyId <= 0) {
+        sendJsonResponse(false, 'Acceso denegado.', [], 403);
+    }
 
     if ($_SERVER['REQUEST_METHOD'] === 'GET') {
-        $empresaId = isset($_GET['empresa_id']) ? intval($_GET['empresa_id']) : 0;
+        $empresaId = isset($_GET['empresa_id']) ? intval($_GET['empresa_id']) : $companyId;
+        if ($empresaId !== $companyId) sendJsonResponse(false, 'Acceso denegado.', [], 403);
         if ($empresaId <= 0) {
             throw new Exception('empresa_id es requerido');
         }
@@ -161,7 +168,8 @@ try {
     $action = trim($input['action'] ?? '');
     $reportId = intval($input['reporte_id'] ?? 0);
     $empresaId = intval($input['empresa_id'] ?? 0);
-    $actorUserId = intval($input['actor_user_id'] ?? 0);
+    if ($empresaId !== $companyId) sendJsonResponse(false, 'Acceso denegado.', [], 403);
+    $actorUserId = (int)$user['id'];
 
     if ($reportId <= 0 || $empresaId <= 0 || $action === '') {
         throw new Exception('Datos incompletos');

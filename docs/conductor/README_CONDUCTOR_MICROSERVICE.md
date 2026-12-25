@@ -257,6 +257,11 @@ corresponder a esa sesión.
 - `periodo=todos` consulta desde el primer viaje completado hasta `fecha_fin`
   o el día actual. En este modo se ignora `fecha_inicio`.
 
+La deuda se calcula con `CommissionDebt::summary` y es independiente del periodo.
+Las rutas `debt_payment_context` y `report_debt_payment` requieren la sesión
+del conductor. La empresa consulta y confirma comprobantes con su propia sesión;
+el servidor valida la empresa y registra al usuario autenticado como actor.
+
 La respuesta incluye `ganancias` con el total, los viajes, la comisión y
 `desglose_diario` en orden descendente. `periodo.inicio` indica la primera
 fecha con registros en el histórico y es nulo si no hay viajes.

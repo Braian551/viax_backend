@@ -54,7 +54,7 @@ try {
 
     $database = new Database();
     $db = $database->getConnection();
-    $conductorId = ConductorAccess::requireOwnId($db);
+    ConductorAccess::requireOwnId($db);
 
     $stmtConductor = $db->prepare("SELECT id, empresa_id, nombre, apellido, email FROM usuarios WHERE id = :id AND tipo_usuario = 'conductor' LIMIT 1");
     $stmtConductor->execute([':id' => $conductorId]);
@@ -190,6 +190,6 @@ try {
     http_response_code(400);
     echo json_encode([
         'success' => false,
-        'message' => $e->getMessage(),
+        'message' => 'No pudimos completar la solicitud.',
     ]);
 }

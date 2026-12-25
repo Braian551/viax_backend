@@ -24,6 +24,7 @@ final class ConductorWriteAccess
             'vehiculo_tipo', 'vehiculo_marca', 'vehiculo_modelo', 'vehiculo_anio',
             'vehiculo_color', 'vehiculo_placa', 'soat_numero', 'soat_vencimiento',
             'tecnomecanica_numero', 'tecnomecanica_vencimiento', 'tarjeta_propiedad_numero',
+            'aseguradora', 'numero_poliza_seguro', 'vencimiento_seguro',
         ];
         if (!$db->inTransaction() || !$fields || array_diff(array_keys($fields), $allowed)) {
             throw new LogicException('Campos de verificación inválidos.');

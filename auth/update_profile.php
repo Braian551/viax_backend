@@ -22,13 +22,13 @@ header("Content-Type: application/json; charset=UTF-8");
 header("Access-Control-Allow-Methods: POST, OPTIONS");
 header("Access-Control-Allow-Headers: Content-Type, Authorization");
 
-// Handle preflight request
+// Atender la solicitud de verificación previa
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
     exit();
 }
 
-require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../middleware/ConductorWriteAccess.php';
 require_once __DIR__ . '/../config/R2Service.php';
 
 $response = [
@@ -72,6 +72,10 @@ try {
     // Conectar a base de datos
     $database = new Database();
     $db = $database->getConnection();
+    $actor = SessionAccess::requireUser($db);
+    if ($userId !== (int) $actor['id']) {
+        sendJsonResponse(false, 'Acceso denegado.', [], 403, 'FORBIDDEN');
+    }
 
     // Verificar que el usuario existe
     $checkUser = $db->prepare("SELECT id, foto_perfil FROM usuarios WHERE id = :id");
@@ -187,6 +191,11 @@ try {
     $fieldsToUpdate[] = 'fecha_actualizacion = NOW()';
 
     // Ejecutar UPDATE
+    $identityChanged = $actor['tipo_usuario'] === 'conductor' && (
+        ($nombre !== null && $nombre !== '' && $nombre !== $actor['nombre']) ||
+        ($apellido !== null && $apellido !== '' && $apellido !== $actor['apellido'])
+    );
+    $db->beginTransaction();
     $sql = "UPDATE usuarios SET " . implode(', ', $fieldsToUpdate) . " WHERE id = :id";
     $stmt = $db->prepare($sql);
     
@@ -201,6 +210,10 @@ try {
     if (!$stmt->execute()) {
         throw new Exception('Error al actualizar el perfil en la base de datos.');
     }
+    if ($identityChanged) {
+        ConductorWriteAccess::resetApproval($db, $userId);
+    }
+    $db->commit();
 
     // Obtener datos actualizados
     $getUpdated = $db->prepare("SELECT id, nombre, apellido, email, telefono, foto_perfil, tipo_usuario FROM usuarios WHERE id = :id");
@@ -216,8 +229,11 @@ try {
     ];
 
 } catch (Exception $e) {
+    if (isset($db) && $db->inTransaction()) {
+        $db->rollBack();
+    }
     $response['success'] = false;
-    $response['message'] = $e->getMessage();
+    $response['message'] = 'No se pudo actualizar el perfil.';
     http_response_code(400);
 }
 

@@ -21,7 +21,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     exit();
 }
 
-require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../middleware/SessionAccess.php';
 require_once __DIR__ . '/../utils/SensitiveDataCrypto.php';
 require_once __DIR__ . '/../utils/FinancialAccessControl.php';
 
@@ -37,12 +37,11 @@ try {
     $database = new Database();
     $db = $database->getConnection();
 
-    $actor = FinancialAccessControl::getActorById($db, $actorUserId);
-    if (!$actor) {
-        FinancialAccessControl::audit($db, $actorUserId, 'desconocido', $resource, $resourceId ?: null, false, 'actor_no_existe');
-        throw new Exception('Actor no válido');
+    // La identidad proviene de la sesión autenticada.
+    $actor = SessionAccess::requireUser($db);
+    if ($actorUserId !== (int) $actor['id']) {
+        sendJsonResponse(false, 'Acceso denegado.', [], 403, 'FORBIDDEN');
     }
-
     $actorRole = (string) ($actor['tipo_usuario'] ?? 'desconocido');
     $accountPlain = null;
     $allowed = false;
@@ -113,6 +112,6 @@ try {
     http_response_code(400);
     echo json_encode([
         'success' => false,
-        'message' => $e->getMessage(),
+        'message' => 'No se pudo consultar la cuenta solicitada.',
     ]);
 }

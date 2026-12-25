@@ -57,7 +57,7 @@ try {
     $database = new Database();
     $db = $database->getConnection();
 
-    // Get JSON input
+    // Leer los datos JSON
     $input = json_decode(file_get_contents('php://input'), true);
     
     if (!$input) {
@@ -84,7 +84,7 @@ try {
 
     $db->beginTransaction();
 
-    // Update detalles_conductor
+    // Actualizar los datos del conductor
     $updateFields = [];
     $params = [':usuario_id' => $conductor_id];
 
@@ -156,6 +156,7 @@ try {
         foreach ([
             'licencia_conduccion', 'licencia_vencimiento', 'vehiculo_tipo',
             'vehiculo_marca', 'vehiculo_modelo', 'vehiculo_anio', 'vehiculo_color', 'vehiculo_placa',
+            'aseguradora', 'numero_poliza_seguro', 'vencimiento_seguro',
         ] as $field) {
             if (array_key_exists(':' . $field, $params)) {
                 $verificationFields[$field] = $params[':' . $field];
@@ -164,7 +165,7 @@ try {
         if ($verificationFields) {
             ConductorWriteAccess::resetApprovalIfChanged($db, $conductor_id, $verificationFields);
         }
-        // Update existing record
+        // Actualizar el registro existente
         $updateQuery = "UPDATE detalles_conductor SET " . implode(", ", $updateFields) . " WHERE usuario_id = :usuario_id";
         $updateStmt = $db->prepare($updateQuery);
         
@@ -174,7 +175,7 @@ try {
         
         $updateStmt->execute();
     } else {
-        // Insert new record
+        // Insertar el registro
         $requiredFields = [
             'licencia_conduccion' => '',
             'licencia_vencimiento' => null,
@@ -217,7 +218,7 @@ try {
         $insertStmt->execute();
     }
 
-    // Update user photo if provided
+    // Actualizar la foto si se proporcionó
     if (isset($input['foto_perfil'])) {
         $updateUserQuery = "UPDATE usuarios SET foto_perfil = :foto_perfil WHERE id = :id";
         $updateUserStmt = $db->prepare($updateUserQuery);
@@ -228,7 +229,7 @@ try {
 
     $db->commit();
 
-    // Return updated profile
+    // Devolver el perfil actualizado
     $profileQuery = "SELECT 
                         u.id,
                         u.nombre,
@@ -275,7 +276,7 @@ try {
     http_response_code(500);
     echo json_encode([
         'success' => false,
-        'message' => $e->getMessage()
+        'message' => 'No se pudo actualizar el perfil del conductor.'
     ]);
 }
 ?>

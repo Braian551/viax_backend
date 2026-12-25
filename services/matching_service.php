@@ -6,6 +6,7 @@
 require_once __DIR__ . '/../config/app.php';
 require_once __DIR__ . '/driver_service.php';
 require_once __DIR__ . '/DriverVerification.php';
+require_once __DIR__ . '/DriverVehicleTypes.php';
 require_once __DIR__ . '/eta_service.php';
 
 class RideMatchingService
@@ -54,19 +55,7 @@ class RideMatchingService
     /** Tipos almacenados que representan el mismo servicio solicitado. */
     private static function vehicleAliases(string $type): array
     {
-        $type = strtolower(trim($type));
-        $groups = [
-            ['moto', 'moto_standard'],
-            ['mototaxi', 'moto_taxi', 'moto taxi', 'motocarro'],
-            ['auto', 'carro', 'automovil', 'carro_carga', 'sedan'],
-            ['taxi'],
-        ];
-        foreach ($groups as $group) {
-            if (in_array($type, $group, true)) {
-                return $group;
-            }
-        }
-        return [$type];
+        return DriverVehicleTypes::aliases($type);
     }
 
     /** Recupera ubicaciones recientes sin modificar el estado del conductor. */

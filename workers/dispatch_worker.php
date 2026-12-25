@@ -832,6 +832,12 @@ while (true) {
     try {
         expireSearchesPeriodically($db, $redis);
         if ($pool) {
+            // Señal del supervisor para diagnosticar búsquedas sin entrega.
+            static $lastSupervisorHeartbeat = 0;
+            if (time() - $lastSupervisorHeartbeat >= 5) {
+                $redis->setex('dispatch:supervisor:heartbeat', 20, (string)time());
+                $lastSupervisorHeartbeat = time();
+            }
             $pool->tick();
             usleep(100000);
             continue;

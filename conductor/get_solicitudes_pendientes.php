@@ -28,6 +28,8 @@ require_once __DIR__ . '/../middleware/TripAccess.php';
 require_once '../core/Cache.php';
 require_once '../services/upfront_pricing_service.php';
 require_once __DIR__ . '/../services/SearchMatchingExperience.php';
+require_once __DIR__ . '/../services/DriverVehicleTypes.php';
+require_once __DIR__ . '/../services/driver_service.php';
 
 // Cargar servicio de confianza si existe
 $confianzaServicePath = __DIR__ . '/../confianza/ConfianzaService.php';
@@ -83,29 +85,6 @@ function conductorPendingTableExists(PDO $db, string $tableName): bool
     return $cache[$key];
 }
 
-function normalizeConductorPendingVehicleType(?string $rawVehicleType): string
-{
-    $normalized = strtolower(trim((string)$rawVehicleType));
-
-    $aliases = [
-        '' => 'moto',
-        'moto' => 'moto',
-        'moto_standard' => 'moto',
-        'mototaxi' => 'mototaxi',
-        'moto_taxi' => 'mototaxi',
-        'moto taxi' => 'mototaxi',
-        'motocarro' => 'mototaxi',
-        'auto' => 'auto',
-        'carro' => 'auto',
-        'automovil' => 'auto',
-        'carro_carga' => 'auto',
-        'sedan' => 'auto',
-        'taxi' => 'taxi',
-    ];
-
-    return $aliases[$normalized] ?? 'moto';
-}
-
 function conductorHasDirectedOfferForRequest($redis, int $requestId, int $conductorId): bool
 {
     if (!$redis || $requestId <= 0 || $conductorId <= 0) {
@@ -149,6 +128,11 @@ try {
     $conductorId = TripAccess::requireDriver($db, is_array($data) ? $data : []);
     TripAccess::requireDriverEnabled($db, $conductorId, true);
     $redis = Cache::redis();
+    if (!$redis) {
+        http_response_code(503);
+        echo json_encode(['success' => false, 'message' => 'La búsqueda no está disponible temporalmente.']);
+        exit();
+    }
     $hasPrecioFijoColumn = conductorPendingColumnExists($db, 'solicitudes_servicio', 'precio_fijo');
     $hasRechazosTable = conductorPendingTableExists($db, 'rechazos_conductor');
     $precioFijoSelectExpr = $hasPrecioFijoColumn
@@ -258,12 +242,18 @@ try {
     }
     
     // Filtrar por tipo de vehículo y empresa del conductor
-    $conductorVehiculoTipo = normalizeConductorPendingVehicleType($conductor['vehiculo_tipo'] ?? null);
+    $vehicleAliases = DriverVehicleTypes::aliases($conductor['vehiculo_tipo'] ?? null);
+    $vehiclePlaceholders = implode(',', array_fill(0, count($vehicleAliases), '?'));
     $conductorEmpresaId = $conductor['empresa_id'];
     $hasDirectedOffer = $requestId > 0 && conductorHasDirectedOfferForRequest($redis, $requestId, (int)$conductorId);
     // Incluir la oferta dirigida aunque esté fuera del radio de la lista local.
     $directedIds = [];
-    if ($redis && $requestId <= 0) {
+    if ($requestId <= 0) {
+        // El bloqueo identifica la oferta actual aunque se haya perdido la cola auxiliar.
+        $lockedId = (int)$redis->get('driver_offer_lock:' . $conductorId);
+        if ($lockedId > 0 && SearchMatchingExperience::activeOffer($redis, $lockedId, $conductorId) !== null) {
+            $directedIds[$lockedId] = $lockedId;
+        }
         $queuedOffers = $redis->lRange('driver:' . $conductorId . ':trip_offers', 0, 19);
         foreach (is_array($queuedOffers) ? $queuedOffers : [] as $queuedOffer) {
             $offer = json_decode((string)$queuedOffer, true);
@@ -325,7 +315,7 @@ try {
             cos(radians(s.longitud_recogida) - radians(?)) +
             sin(radians(?)) * sin(radians(s.latitud_recogida))
         )) <= ?
-        AND (s.tipo_vehiculo IS NULL OR s.tipo_vehiculo = ?)
+        AND (s.tipo_vehiculo IS NULL OR LOWER(BTRIM(s.tipo_vehiculo)) IN ($vehiclePlaceholders))
         AND (s.empresa_id IS NULL OR s.empresa_id = ?)))";
     }
     
@@ -379,7 +369,7 @@ try {
         $paramsQuery[] = $longitudActual;
         $paramsQuery[] = $latitudActual;
         $paramsQuery[] = $radioKm;
-        $paramsQuery[] = $conductorVehiculoTipo;
+        array_push($paramsQuery, ...$vehicleAliases);
         $paramsQuery[] = $conductorEmpresaId;
     }
 
@@ -387,10 +377,11 @@ try {
     
     $solicitudes = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
+    $managedWaiting = false;
     // Filtro adicional en Redis para bloquear rechazos por ride incluso tras reconexión.
     try {
         if ($redis && !empty($solicitudes)) {
-            $solicitudes = array_values(array_filter($solicitudes, static function (array $solicitud) use ($redis, $conductorId): bool {
+            $solicitudes = array_values(array_filter($solicitudes, static function (array $solicitud) use ($redis, $conductorId, &$managedWaiting): bool {
                 $rideId = isset($solicitud['id']) ? (int)$solicitud['id'] : 0;
                 if ($rideId <= 0) {
                     return false;
@@ -399,6 +390,7 @@ try {
                 // Una búsqueda gestionada solo muestra la oferta dirigida vigente.
                 if (SearchMatchingExperience::isManaged($redis, $rideId)
                     && SearchMatchingExperience::activeOffer($redis, $rideId, $conductorId) === null) {
+                    $managedWaiting = true;
                     return false;
                 }
 
@@ -414,7 +406,10 @@ try {
             }));
         }
     } catch (Throwable $e) {
-        // Filtro secundario; no debe romper el endpoint.
+        // Sin validar la oferta no se deben mostrar solicitudes gestionadas.
+        http_response_code(503);
+        echo json_encode(['success' => false, 'message' => 'La búsqueda no está disponible temporalmente.']);
+        exit();
     }
     
     // Formatear las solicitudes
@@ -485,6 +480,11 @@ try {
         'conductor_lat' => (float)$latitudActual,
         'conductor_lng' => (float)$longitudActual,
         'radio_busqueda_km' => (float)$radioKm,
+        ...(!empty($data['include_search_diagnostics']) ? ['search_diagnostics' => [
+            'presence_live' => DriverGeoService::hasLiveAvailability($redis, $conductorId),
+            'managed_waiting' => $managedWaiting,
+            'worker_signal_recent' => (bool)$redis->exists('dispatch:supervisor:heartbeat'),
+        ]] : []),
     ]);
     
 } catch (Exception $e) {

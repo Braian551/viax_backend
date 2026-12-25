@@ -76,3 +76,15 @@ intervalo de dos segundos. Conservan su inicio, radio y autorización. El
 supervisor puede atender otras solicitudes mientras espera. La prueba de
 concurrencia incluye la recuperación de búsquedas aplazadas y requiere el Redis
 aislado indicado anteriormente.
+
+## Diagnóstico de entrega al conductor
+
+El sondeo y el despacho comparten los alias de vehículos. La oferta vigente
+también se recupera mediante el bloqueo del conductor si se pierde la cola
+auxiliar. Las solicitudes gestionadas siguen requiriendo una oferta dirigida.
+
+En modo de depuración, la app registra cambios de presencia vigente, existencia
+de solicitudes cercanas gestionadas sin oferta y señal reciente del supervisor.
+El supervisor actualiza su señal cada cinco segundos, con vencimiento a los
+veinte segundos. Una señal ausente puede indicar que el supervisor no está
+activo o que ejecuta una versión anterior. El diagnóstico no identifica pasajeros.

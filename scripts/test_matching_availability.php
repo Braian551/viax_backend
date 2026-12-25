@@ -12,6 +12,10 @@ function checkMatching(bool $condition, string $message): void
 }
 
 $aliases = new ReflectionMethod(RideMatchingService::class, 'vehicleAliases');
+checkMatching(DriverVehicleTypes::aliases(' MOTO_TAXI ') === DriverVehicleTypes::aliases('mototaxi'), 'Alias de conductor y solicitud coinciden');
+checkMatching(DriverVehicleTypes::aliases('sedan') === DriverVehicleTypes::aliases('carro'), 'Alias de automóvil coinciden');
+checkMatching(DriverVehicleTypes::aliases('moto') !== DriverVehicleTypes::aliases('mototaxi'), 'Moto y mototaxi siguen separados');
+
 checkMatching(in_array('moto_taxi', $aliases->invoke(null, 'mototaxi'), true), 'Alias de mototaxi');
 checkMatching(!in_array('moto', $aliases->invoke(null, 'mototaxi'), true), 'Moto y mototaxi son servicios distintos');
 checkMatching(in_array('carro', $aliases->invoke(null, 'auto'), true), 'Alias de automóvil');

@@ -273,7 +273,7 @@ function sendTripCompletionSummaryEmail(PDO $db, int $solicitudId, float $precio
         $emailService = new EmailService($db);
         $emailService->sendTripCompletedSummaryEmail($email, $nombreCliente, $summary);
     } catch (Throwable $emailError) {
-        error_log('[finalize] email summary warning: ' . $emailError->getMessage());
+        error_log('[finalize] email summary warning: ' . get_class($emailError));
     }
 }
 

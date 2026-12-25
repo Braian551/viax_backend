@@ -1,0 +1,42 @@
+name: Pruebas de correo Brevo
+on:
+  push:
+    branches: [mac]
+  pull_request:
+    paths:
+      - 'services/**'
+      - 'utils/Mailer.php'
+      - 'scripts/*brevo*'
+      - 'scripts/*email_outbox*'
+      - 'migrations/077_email_outbox.sql'
+      - '.github/workflows/brevo-mail-test.yml'
+permissions:
+  contents: read
+jobs:
+  correo:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: viax_email_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d viax_email_test"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: curl, openssl, pdo_pgsql, pdo_sqlite, pcntl, mbstring
+          coverage: none
+          tools: composer:v2
+      - run: composer install --no-interaction --no-scripts --no-plugins --prefer-dist
+      - run: php scripts/test_brevo_mail.php
+      - run: php scripts/test_email_outbox.php
+        env:
+          VIAX_TEST_EMAIL_OUTBOX: '1'
+          VIAX_TEST_EMAIL_DSN: 'pgsql:host=127.0.0.1;port=5432;dbname=viax_email_test'
+          VIAX_TEST_EMAIL_USER: postgres

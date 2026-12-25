@@ -114,7 +114,7 @@ try {
             Mailer::sendCompanyCommissionChangedEmail($toEmail, $toName, $empresaEmail, $comisionAnterior, $comision);
         }
     } catch (Exception $e) {
-        error_log("Error enviando email de comisión: " . $e->getMessage());
+        error_log("Error enviando email de comisión: " . get_class($e));
     }
     
     http_response_code(200);

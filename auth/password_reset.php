@@ -42,7 +42,7 @@ try {
                 require_once __DIR__ . '/../services/EmailService.php';
                 (new EmailService($db))->sendCustomEmail($email, $user['nombre'], 'Recupera tu acceso a VIAX',
                     '<p>Tu código de recuperación es <strong>' . $code . '</strong>.</p>',
-                    'Tu código de recuperación es ' . $code . '.');
+                    'Tu código de recuperación es ' . $code . '.', 'password_reset');
             } catch (Throwable $e) {
                 error_log('[password-reset] email unavailable ' . get_class($e));
             }

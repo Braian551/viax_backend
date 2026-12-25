@@ -4,117 +4,24 @@
  * Componente reutilizable para el envío de correos electrónicos con diseño unificado.
  */
 
-use PHPMailer\PHPMailer\PHPMailer;
-use PHPMailer\PHPMailer\Exception;
 
 require_once __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/../config/bootstrap.php';
-require_once __DIR__ . '/../services/SmtpMailProvider.php';
+require_once __DIR__ . '/../services/BrevoMailProvider.php';
+require_once __DIR__ . '/../services/EmailTemplate.php';
 
 class Mailer {
     
-    // Configuración SMTP desde entorno
-    private const FROM_NAME = 'Viax';
-
-    private static function getSmtpConfig() {
-        $smtpUser = env_value('SMTP_USER', env_value('MAIL_USERNAME', ''));
-        $smtpPass = env_value('SMTP_PASS', env_value('MAIL_PASSWORD', ''));
-        $smtpHost = env_value('SMTP_HOST', env_value('MAIL_HOST', 'smtp.gmail.com'));
-        $smtpPort = (int) env_value('SMTP_PORT', env_value('MAIL_PORT', 587));
-        $smtpEncryption = strtolower((string) env_value('SMTP_ENCRYPTION', env_value('MAIL_ENCRYPTION', 'tls')));
-
-        return [
-            'host' => $smtpHost,
-            'port' => $smtpPort,
-            'encryption' => $smtpEncryption,
-            'user' => $smtpUser,
-            'pass' => $smtpPass,
-            'from_name' => env_value('SMTP_FROM_NAME', self::FROM_NAME),
-            'from_email' => env_value('SMTP_FROM_EMAIL', env_value('MAIL_FROM_EMAIL', $smtpUser)),
-        ];
-    }
-
-    private static function buildSmtpAttempts(array $smtp): array {
-        $attempts = [];
-
-        $enc = strtolower((string)($smtp['encryption'] ?? 'tls'));
-        $port = (int)($smtp['port'] ?? 587);
-
-        if ($enc === 'ssl') {
-            $attempts[] = ['encryption' => PHPMailer::ENCRYPTION_SMTPS, 'port' => $port > 0 ? $port : 465];
-            $attempts[] = ['encryption' => PHPMailer::ENCRYPTION_STARTTLS, 'port' => 587];
-        } else if ($enc === 'none' || $enc === '') {
-            $attempts[] = ['encryption' => '', 'port' => $port > 0 ? $port : 25];
-            $attempts[] = ['encryption' => PHPMailer::ENCRYPTION_STARTTLS, 'port' => 587];
-        } else {
-            $attempts[] = ['encryption' => PHPMailer::ENCRYPTION_STARTTLS, 'port' => $port > 0 ? $port : 587];
-            $attempts[] = ['encryption' => PHPMailer::ENCRYPTION_SMTPS, 'port' => 465];
-        }
-
-        return $attempts;
-    }
-
-    /**
-     * Envía un código de verificación.
-     */
+    /** Envía un código de verificación con los límites del servicio central. */
     public static function sendVerificationCode($toEmail, $userName, $code) {
-        $subject = "Tu código de verificación Viax: $code";
-        
-        // Contenido específico para verificación
-        $bodyContent = "
-            <div class='greeting'>Hola, $userName</div>
-            <p class='message'>Aquí tienes tu código de verificación para continuar en Viax. Úsalo para completar tu inicio de sesión.</p>
-            
-            <div class='code-container'>
-                <div class='code'>$code</div>
-            </div>
-            
-            <p class='note'>Este código caduca en 10 minutos. No lo compartas.</p>
-        ";
-
-        // Envolvemos el contenido en el diseño base
-        $htmlBody = self::wrapLayout($bodyContent);
-        
-        // Versión texto plano LIMPIA para notificaciones
-        $altBody = "Tu código de verificación Viax: $code\n\n" .
-                   "Hola $userName, usa este código para completar tu inicio de sesión.\n\n" .
-                   "Este código caduca en 10 minutos. No lo compartas.\n\n" .
-                   "Saludos,\nEl equipo de Viax";
-        
-        return self::send($toEmail, $userName, $subject, $htmlBody, $altBody);
+        require_once __DIR__ . '/../services/EmailService.php';
+        return (new EmailService())->sendVerificationEmail((string)$toEmail, (string)$code);
     }
 
-    /**
-     * Envía un código para recuperación de contraseña.
-     */
+    /** Envía un código de recuperación con los límites del servicio central. */
     public static function sendPasswordRecoveryCode($toEmail, $userName, $code) {
-        $subject = "Recupera tu contraseña - Viax: $code";
-        
-        // Contenido específico para recuperación de contraseña
-        $bodyContent = "
-            <div class='greeting'>Hola, $userName</div>
-            <p class='message'>Has solicitado restablecer tu contraseña en Viax. Usa el siguiente código para continuar con el proceso.</p>
-            
-            <div class='code-container'>
-                <div class='code'>$code</div>
-            </div>
-            
-            <p class='note'>Este código caduca en 10 minutos. No lo compartas con nadie.</p>
-            <p class='message' style='margin-top: 20px; color: #666;'>Si no solicitaste este cambio, puedes ignorar este correo. Tu contraseña actual seguirá siendo la misma.</p>
-        ";
-
-        // Envolvemos el contenido en el diseño base
-        $htmlBody = self::wrapLayout($bodyContent);
-        
-        // Versión texto plano
-        $altBody = "Código de recuperación de contraseña Viax: $code\n\n" .
-                   "Hola $userName, has solicitado restablecer tu contraseña.\n" .
-                   "Usa este código para crear una nueva contraseña.\n\n" .
-                   "Este código caduca en 10 minutos. No lo compartas con nadie.\n\n" .
-                   "Si no solicitaste este cambio, ignora este correo.\n\n" .
-                   "Saludos,\nEl equipo de Viax";
-        
-        return self::send($toEmail, $userName, $subject, $htmlBody, $altBody);
+        require_once __DIR__ . '/../services/EmailService.php';
+        return (new EmailService())->sendPasswordResetEmail((string)$toEmail, (string)$code);
     }
 
     /**
@@ -265,10 +172,10 @@ class Mailer {
         
         // Logo de la empresa (si existe) - Always use CID for embedded images
         $companyLogoHtml = '';
-        if (!empty($companyData['logo_url'])) {
+        if (($logoSrc = EmailTemplate::publicLogoUrl($companyData['logo_url'] ?? '')) !== '') {
             $companyLogoHtml = "
             <div style='text-align: center; margin: 20px 0;'>
-                <img src='cid:company_logo' alt='Logo de {$companyData['nombre_empresa']}' style='max-width: 150px; height: auto; border-radius: 8px; border: 2px solid #E0E0E0;'>
+                <img src='$logoSrc' alt='Logo de {$companyData['nombre_empresa']}' style='max-width: 150px; height: auto; border-radius: 8px; border: 2px solid #E0E0E0;'>
             </div>";
         }
         
@@ -336,65 +243,7 @@ class Mailer {
         $tempFile = null;
         
         // 1. Company Logo - Always embed to avoid email client blocking external images
-        if (!empty($companyData['logo_url'])) {
-            $logoUrl = $companyData['logo_url'];
-            $imageContent = null;
-            $mime = 'image/png';
-            
-            if (filter_var($logoUrl, FILTER_VALIDATE_URL)) {
-                // It's a full URL (e.g., Cloudflare R2 public URL) - download it
-                try {
-                    $ch = curl_init($logoUrl);
-                    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-                    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-                    curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-                    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-                    $imageContent = curl_exec($ch);
-                    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-                    $contentType = curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
-                    curl_close($ch);
-                    
-                    if ($httpCode == 200 && $imageContent) {
-                        $mime = $contentType ?: 'image/png';
-                    } else {
-                        $imageContent = null;
-                        error_log("Failed to download logo from URL: $logoUrl - HTTP $httpCode");
-                    }
-                } catch (Exception $e) {
-                    error_log("Error downloading logo from URL: " . $e->getMessage());
-                }
-            } else {
-                // It's an R2 key - use R2Service to fetch
-                require_once __DIR__ . '/../config/R2Service.php';
-                try {
-                    $r2 = new R2Service();
-                    $fileData = $r2->getFile($logoUrl);
-                    if ($fileData && !empty($fileData['content'])) {
-                        $imageContent = $fileData['content'];
-                        $mime = $fileData['type'] ?? 'image/png';
-                    }
-                } catch (Exception $e) {
-                    error_log("Failed to fetch R2 logo for email: " . $e->getMessage());
-                }
-            }
-            
-            // If we got image content, embed it
-            if ($imageContent) {
-                $ext = 'png';
-                if (strpos($mime, 'jpeg') !== false || strpos($mime, 'jpg') !== false) $ext = 'jpg';
-                elseif (strpos($mime, 'gif') !== false) $ext = 'gif';
-                elseif (strpos($mime, 'webp') !== false) $ext = 'webp';
-                
-                $tempFile = tempnam(sys_get_temp_dir(), 'logo');
-                file_put_contents($tempFile, $imageContent);
-                $attachments[] = [
-                    'path' => $tempFile,
-                    'name' => "company_logo.$ext",
-                    'cid' => 'company_logo',
-                    'type' => $mime
-                ];
-            }
-        }
+        $tempFile = null;
         
         // 2. Registration PDF (passed as internal key)
         if (!empty($companyData['_pdf_path']) && file_exists($companyData['_pdf_path'])) {
@@ -469,70 +318,7 @@ class Mailer {
         
         // 1. Prepare Logo - Always embed to avoid email client blocking external images
         $logoSrc = '';
-        if (!empty($companyData['logo_url'])) {
-            $logoUrl = $companyData['logo_url'];
-            $imageContent = null;
-            $mime = 'image/png';
-            
-            // Try to fetch the image content
-            if (filter_var($logoUrl, FILTER_VALIDATE_URL)) {
-                // It's a full URL (e.g., Cloudflare R2 public URL) - download it
-                try {
-                    $ch = curl_init($logoUrl);
-                    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-                    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-                    curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-                    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-                    $imageContent = curl_exec($ch);
-                    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-                    $contentType = curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
-                    curl_close($ch);
-                    
-                    if ($httpCode == 200 && $imageContent) {
-                        $mime = $contentType ?: 'image/png';
-                    } else {
-                        $imageContent = null;
-                        error_log("Failed to download logo from URL: $logoUrl - HTTP $httpCode");
-                    }
-                } catch (Exception $e) {
-                    error_log("Error downloading logo from URL: " . $e->getMessage());
-                }
-            } else {
-                // It's an R2 key - use R2Service to fetch
-                require_once __DIR__ . '/../config/R2Service.php';
-                try {
-                    $r2 = new R2Service();
-                    $fileData = $r2->getFile($logoUrl);
-                    if ($fileData && !empty($fileData['content'])) {
-                        $imageContent = $fileData['content'];
-                        $mime = $fileData['type'] ?? 'image/png';
-                    }
-                } catch (Exception $e) { 
-                    error_log("Failed to download logo from R2: " . $e->getMessage());
-                }
-            }
-            
-            // If we got image content, embed it
-            if ($imageContent) {
-                $ext = 'png';
-                if (strpos($mime, 'jpeg') !== false || strpos($mime, 'jpg') !== false) $ext = 'jpg';
-                elseif (strpos($mime, 'gif') !== false) $ext = 'gif';
-                elseif (strpos($mime, 'webp') !== false) $ext = 'webp';
-                
-                $fileName = "company_logo.$ext";
-                $tempFile = tempnam(sys_get_temp_dir(), 'logo');
-                file_put_contents($tempFile, $imageContent);
-                $tempFiles[] = $tempFile;
-                
-                $attachments[] = [
-                    'path' => $tempFile,
-                    'name' => $fileName,
-                    'cid' => 'company_logo',
-                    'type' => $mime
-                ];
-                $logoSrc = 'cid:company_logo';
-            }
-        }
+        $logoSrc = EmailTemplate::publicLogoUrl($companyData['logo_url'] ?? '');
         
         // 2. Prepare PDF Attachment
         if (!empty($companyData['_pdf_path']) && file_exists($companyData['_pdf_path'])) {
@@ -622,64 +408,7 @@ class Mailer {
         
         // 1. Prepare Logo - Always embed to avoid email client blocking external images
         $logoSrc = '';
-        if (!empty($companyData['logo_url'])) {
-            $logoUrl = $companyData['logo_url'];
-            $imageContent = null;
-            $mime = 'image/png';
-            
-            // Try to fetch the image content
-            if (filter_var($logoUrl, FILTER_VALIDATE_URL)) {
-                try {
-                    $ch = curl_init($logoUrl);
-                    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-                    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-                    curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-                    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-                    $imageContent = curl_exec($ch);
-                    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-                    $contentType = curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
-                    curl_close($ch);
-                    
-                    if ($httpCode == 200 && $imageContent) {
-                        $mime = $contentType ?: 'image/png';
-                    } else {
-                        $imageContent = null;
-                    }
-                } catch (Exception $e) {}
-            } else {
-                // R2 Key
-                require_once __DIR__ . '/../config/R2Service.php';
-                try {
-                    $r2 = new R2Service();
-                    $fileData = $r2->getFile($logoUrl);
-                    if ($fileData && !empty($fileData['content'])) {
-                        $imageContent = $fileData['content'];
-                        $mime = $fileData['type'] ?? 'image/png';
-                    }
-                } catch (Exception $e) {}
-            }
-            
-            // If we got image content, embed it
-            if ($imageContent) {
-                $ext = 'png';
-                if (strpos($mime, 'jpeg') !== false || strpos($mime, 'jpg') !== false) $ext = 'jpg';
-                elseif (strpos($mime, 'gif') !== false) $ext = 'gif';
-                elseif (strpos($mime, 'webp') !== false) $ext = 'webp';
-                
-                $fileName = "company_logo.$ext";
-                $tempFile = tempnam(sys_get_temp_dir(), 'logo');
-                file_put_contents($tempFile, $imageContent);
-                $tempFiles[] = $tempFile;
-                
-                $attachments[] = [
-                    'path' => $tempFile,
-                    'name' => $fileName,
-                    'cid' => 'company_logo',
-                    'type' => $mime
-                ];
-                $logoSrc = 'cid:company_logo';
-            }
-        }
+        $logoSrc = EmailTemplate::publicLogoUrl($companyData['logo_url'] ?? '');
 
         // Logo de la empresa (si existe)
         $companyLogoHtml = '';
@@ -768,54 +497,7 @@ class Mailer {
         
         // 1. Prepare Logo (Logic copied for consistency)
         $logoSrc = '';
-        if (!empty($companyData['logo_url'])) {
-            $logoUrl = $companyData['logo_url'];
-            $imageContent = null;
-            $mime = 'image/png';
-            
-            if (filter_var($logoUrl, FILTER_VALIDATE_URL)) {
-                try {
-                    $ch = curl_init($logoUrl);
-                    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-                    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-                    curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-                    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-                    $imageContent = curl_exec($ch);
-                    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-                    $contentType = curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
-                    curl_close($ch);
-                    if ($httpCode == 200 && $imageContent) $mime = $contentType ?: 'image/png';
-                    else $imageContent = null;
-                } catch (Exception $e) {}
-            } else {
-                require_once __DIR__ . '/../config/R2Service.php';
-                try {
-                    $r2 = new R2Service();
-                    $fileData = $r2->getFile($logoUrl);
-                    if ($fileData && !empty($fileData['content'])) {
-                        $imageContent = $fileData['content'];
-                        $mime = $fileData['type'] ?? 'image/png';
-                    }
-                } catch (Exception $e) {}
-            }
-            
-            if ($imageContent) {
-                $ext = 'png';
-                if (strpos($mime, 'jpeg') !== false || strpos($mime, 'jpg') !== false) $ext = 'jpg';
-                $fileName = "company_logo.$ext";
-                $tempFile = tempnam(sys_get_temp_dir(), 'logo');
-                file_put_contents($tempFile, $imageContent);
-                $tempFiles[] = $tempFile;
-                
-                $attachments[] = [
-                    'path' => $tempFile,
-                    'name' => $fileName,
-                    'cid' => 'company_logo',
-                    'type' => $mime
-                ];
-                $logoSrc = 'cid:company_logo';
-            }
-        }
+        $logoSrc = EmailTemplate::publicLogoUrl($companyData['logo_url'] ?? '');
 
         $companyLogoHtml = '';
         if (!empty($logoSrc)) {
@@ -901,52 +583,7 @@ class Mailer {
         
         // 1. Prepare Logo (Reusable logic)
         $logoSrc = '';
-        if (!empty($companyData['logo_url'])) {
-            $logoUrl = $companyData['logo_url'];
-            $imageContent = null;
-            $mime = 'image/png';
-            
-            if (filter_var($logoUrl, FILTER_VALIDATE_URL)) {
-                try {
-                    $ch = curl_init($logoUrl);
-                    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-                    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-                    curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-                    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-                    $imageContent = curl_exec($ch);
-                    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-                    if ($httpCode == 200 && $imageContent) $mime = curl_getinfo($ch, CURLINFO_CONTENT_TYPE) ?: 'image/png';
-                    curl_close($ch);
-                } catch (Exception $e) {}
-            } else {
-                require_once __DIR__ . '/../config/R2Service.php';
-                try {
-                    $r2 = new R2Service();
-                    $fileData = $r2->getFile($logoUrl);
-                    if ($fileData && !empty($fileData['content'])) {
-                        $imageContent = $fileData['content'];
-                        $mime = $fileData['type'] ?? 'image/png';
-                    }
-                } catch (Exception $e) {}
-            }
-            
-            if ($imageContent) {
-                $ext = 'png';
-                if (strpos($mime, 'jpeg') !== false || strpos($mime, 'jpg') !== false) $ext = 'jpg';
-                $fileName = "company_logo.$ext";
-                $tempFile = tempnam(sys_get_temp_dir(), 'logo');
-                file_put_contents($tempFile, $imageContent);
-                $tempFiles[] = $tempFile;
-                
-                $attachments[] = [
-                    'path' => $tempFile,
-                    'name' => $fileName,
-                    'cid' => 'company_logo',
-                    'type' => $mime
-                ];
-                $logoSrc = 'cid:company_logo';
-            }
-        }
+        $logoSrc = EmailTemplate::publicLogoUrl($companyData['logo_url'] ?? '');
 
         $companyLogoHtml = '';
         if (!empty($logoSrc)) {
@@ -1006,40 +643,7 @@ class Mailer {
             $companyName = $empresaData['nombre_empresa'] ?? 'Tu Empresa';
             $logoSrc = '';
             
-            if (!empty($empresaData['logo_url'])) {
-                // Reuse logic similar to sendCompanyStatusChangeEmail for logo embedding
-                $logoUrl = $empresaData['logo_url'];
-                $imageContent = null;
-                $mime = 'image/png';
-                
-                // Attempt to fetch logo
-                if (filter_var($logoUrl, FILTER_VALIDATE_URL)) {
-                    try {
-                        $ch = curl_init($logoUrl);
-                        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-                        curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-                        curl_setopt($ch, CURLOPT_TIMEOUT, 5);
-                        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-                        $imageContent = curl_exec($ch);
-                        if (curl_getinfo($ch, CURLINFO_HTTP_CODE) == 200 && $imageContent) $mime = curl_getinfo($ch, CURLINFO_CONTENT_TYPE) ?: 'image/png';
-                        curl_close($ch);
-                    } catch (Exception $e) {}
-                }
-                
-                if ($imageContent) {
-                    $ext = (strpos($mime, 'jpeg') !== false || strpos($mime, 'jpg') !== false) ? 'jpg' : 'png';
-                    $tempFile = tempnam(sys_get_temp_dir(), 'logo');
-                    file_put_contents($tempFile, $imageContent);
-                    
-                    $attachments[] = [
-                        'path' => $tempFile,
-                        'name' => "company_logo.$ext",
-                        'cid' => 'company_logo',
-                        'type' => $mime
-                    ];
-                    $logoSrc = 'cid:company_logo';
-                }
-            }
+            $logoSrc = EmailTemplate::publicLogoUrl($empresaData['logo_url'] ?? '');
             
             if (!empty($logoSrc)) {
                 $companyLogoHtml = "
@@ -1155,44 +759,7 @@ class Mailer {
         
         // Prepare Logo
         $logoSrc = '';
-        if (!empty($companyData['logo_url'])) {
-            $logoUrl = $companyData['logo_url'];
-            $imageContent = null;
-            $mime = 'image/png';
-            
-            if (filter_var($logoUrl, FILTER_VALIDATE_URL)) {
-                try {
-                    $ch = curl_init($logoUrl);
-                    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-                    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-                    curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-                    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-                    $imageContent = curl_exec($ch);
-                    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-                    if ($httpCode == 200 && $imageContent) $mime = curl_getinfo($ch, CURLINFO_CONTENT_TYPE) ?: 'image/png';
-                    curl_close($ch);
-                } catch (Exception $e) {}
-            } else {
-                require_once __DIR__ . '/../config/R2Service.php';
-                try {
-                    $r2 = new R2Service();
-                    $fileData = $r2->getFile($logoUrl);
-                    if ($fileData && !empty($fileData['content'])) {
-                        $imageContent = $fileData['content'];
-                        $mime = $fileData['type'] ?? 'image/png';
-                    }
-                } catch (Exception $e) {}
-            }
-            
-            if ($imageContent) {
-                $ext = (strpos($mime, 'jpeg') !== false || strpos($mime, 'jpg') !== false) ? 'jpg' : 'png';
-                $tempFile = tempnam(sys_get_temp_dir(), 'logo');
-                file_put_contents($tempFile, $imageContent);
-                $tempFiles[] = $tempFile;
-                $attachments[] = ['path' => $tempFile, 'name' => "company_logo.$ext", 'cid' => 'company_logo', 'type' => $mime];
-                $logoSrc = 'cid:company_logo';
-            }
-        }
+        $logoSrc = EmailTemplate::publicLogoUrl($companyData['logo_url'] ?? '');
 
         $companyLogoHtml = !empty($logoSrc) ? "
             <div style='text-align: center; margin: 20px 0;'>
@@ -1256,44 +823,7 @@ class Mailer {
         
         // Prepare Logo
         $logoSrc = '';
-        if (!empty($companyData['logo_url'])) {
-            $logoUrl = $companyData['logo_url'];
-            $imageContent = null;
-            $mime = 'image/png';
-            
-            if (filter_var($logoUrl, FILTER_VALIDATE_URL)) {
-                try {
-                    $ch = curl_init($logoUrl);
-                    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-                    curl_setopt($ch, CURLOPT_FOLLOWLOCATION, true);
-                    curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-                    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-                    $imageContent = curl_exec($ch);
-                    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-                    if ($httpCode == 200 && $imageContent) $mime = curl_getinfo($ch, CURLINFO_CONTENT_TYPE) ?: 'image/png';
-                    curl_close($ch);
-                } catch (Exception $e) {}
-            } else {
-                require_once __DIR__ . '/../config/R2Service.php';
-                try {
-                    $r2 = new R2Service();
-                    $fileData = $r2->getFile($logoUrl);
-                    if ($fileData && !empty($fileData['content'])) {
-                        $imageContent = $fileData['content'];
-                        $mime = $fileData['type'] ?? 'image/png';
-                    }
-                } catch (Exception $e) {}
-            }
-            
-            if ($imageContent) {
-                $ext = (strpos($mime, 'jpeg') !== false || strpos($mime, 'jpg') !== false) ? 'jpg' : 'png';
-                $tempFile = tempnam(sys_get_temp_dir(), 'logo');
-                file_put_contents($tempFile, $imageContent);
-                $tempFiles[] = $tempFile;
-                $attachments[] = ['path' => $tempFile, 'name' => "company_logo.$ext", 'cid' => 'company_logo', 'type' => $mime];
-                $logoSrc = 'cid:company_logo';
-            }
-        }
+        $logoSrc = EmailTemplate::publicLogoUrl($companyData['logo_url'] ?? '');
 
         $companyLogoHtml = !empty($logoSrc) ? "
             <div style='text-align: center; margin: 20px 0;'>
@@ -1352,103 +882,23 @@ class Mailer {
         return $result;
     }
 
-    /**
-     * Método base para enviar el correo usando PHPMailer.
-     * @param array $attachments Array of ['path' => string, 'name' => string, 'cid' => string|null]
-     */
+    // Todos los correos de los flujos existentes usan el mismo proveedor.
     private static function send($toEmail, $toName, $subject, $htmlBody, $altBody = null, $attachments = []) {
-        $smtp = self::getSmtpConfig();
-        if (empty($smtp['user']) || empty($smtp['pass'])) {
-            error_log('Mailer SMTP credentials not configured in environment variables.');
-            return false;
-        }
-
         try {
-            $finalHtmlBody = $htmlBody;
-            $finalAttachments = [];
-
-            // Normalizar adjuntos externos
-            if (!empty($attachments)) {
-                if (is_string($attachments)) {
-                    $attachments = [['path' => $attachments, 'name' => 'attachment', 'cid' => 'company_logo']];
-                }
-
-                foreach ($attachments as $att) {
-                    if (isset($att['path']) && file_exists($att['path'])) {
-                        $finalAttachments[] = $att;
-                    }
-                }
+            if (is_string($attachments)) {
+                $attachments = [['path' => $attachments, 'name' => 'attachment']];
             }
-
-            // Intentar logo embebido local para `cid:viax_logo`
-            $logoPath = __DIR__ . '/../assets/images/logo.png';
-            if (file_exists($logoPath)) {
-                $finalAttachments[] = [
-                    'path' => $logoPath,
-                    'name' => 'logo.png',
-                    'cid' => 'viax_logo',
-                    'type' => 'image/png',
-                ];
-            } else {
-                $logoUrl = trim((string) env_value('EMAIL_LOGO_URL', ''));
-                if ($logoUrl === '') {
-                    $logoUrl = 'https://viaxcol.online/favicon.png';
-                }
-                $safeLogoUrl = htmlspecialchars($logoUrl, ENT_QUOTES, 'UTF-8');
-                $finalHtmlBody = str_replace('cid:viax_logo', $safeLogoUrl, $finalHtmlBody);
-            }
-
-            $provider = new SmtpMailProvider();
-            return $provider->send(
-                (string)$toEmail,
-                (string)$toName,
-                (string)$subject,
-                $finalHtmlBody,
-                $altBody ?? strip_tags($finalHtmlBody),
-                $finalAttachments
+            return (new BrevoMailProvider())->send(
+                (string)$toEmail, (string)$toName, (string)$subject,
+                (string)$htmlBody, $altBody, $attachments
             );
-        } catch (Throwable $e) {
-            error_log('Mailer Error: ' . $e->getMessage());
+        } catch (Throwable $error) {
+            error_log('[mailer] envío fallido ' . get_class($error));
             return false;
         }
     }
 
-    /**
-     * Envuelve el contenido en el diseño estándar de Viax.
-     * Esto asegura que todos los correos tengan la misma cabecera y pie de página.
-     */
     private static function wrapLayout($content) {
-        $year = date('Y');
-
-        return "
-        <!DOCTYPE html>
-        <html>
-        <head>
-            <meta name='viewport' content='width=device-width, initial-scale=1.0'>
-            <meta http-equiv='Content-Type' content='text/html; charset=UTF-8'>
-        </head>
-        <body style='margin:0; padding:18px; background:#e2e8f0; font-family:Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif;'>
-            <div style='max-width:640px; margin:0 auto; color:#0f172a; background:#ffffff; border:1px solid #dbe8f6; border-radius:22px; overflow:hidden;'>
-                <div style='padding:28px 24px 22px 24px; text-align:center; background:#2196F3;'>
-                    <table role='presentation' cellpadding='0' cellspacing='0' border='0' align='center' style='margin:0 auto 14px auto;'>
-                        <tr>
-                            <td align='center' valign='middle' style='width:78px; height:78px; border-radius:20px; background:#ffffff; box-shadow:0 6px 18px rgba(33,150,243,0.25); border:1px solid #BBDEFB;'>
-                                <img src='cid:viax_logo' alt='Viax' style='display:block; width:58px; height:58px; margin:0 auto; object-fit:contain;' />
-                            </td>
-                        </tr>
-                    </table>
-                    <h1 style='font-size:28px; letter-spacing:0.2px; margin:0; color:#ffffff; font-weight:800;'>Viax</h1>
-                    <p style='margin:8px 0 0 0; color:rgba(255,255,255,0.95); font-size:14px;'>Movilidad inteligente, segura y confiable</p>
-                </div>
-                <div style='padding:24px; background:#f8fbff; border-top-left-radius:28px; border-top-right-radius:28px;'>
-                    <div style='background:#ffffff; border:1px solid #e2e8f0; border-radius:18px; padding:22px; text-align:center;'>
-                        $content
-                    </div>
-                    <p style='margin:18px 8px 0 8px; color:#475569; font-size:12px; text-align:center;'>Este es un correo automático del sistema Viax.</p>
-                    <p style='margin:10px 8px 0 8px; color:#94a3b8; font-size:12px; text-align:center;'>&copy; $year Viax Technology S.A.S. | viaxcol.online | NIT 902040253-1</p>
-                </div>
-            </div>
-        </body>
-        </html>";
+        return EmailTemplate::wrap($content);
     }
 }

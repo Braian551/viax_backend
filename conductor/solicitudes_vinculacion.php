@@ -265,7 +265,7 @@ function handlePost($db) {
             );
         }
     } catch (Throwable $mailError) {
-        error_log('Error enviando correo a empresa por solicitud de conductor: ' . $mailError->getMessage());
+        error_log('Error enviando correo a empresa por solicitud de conductor: ' . get_class($mailError));
     }
     
     echo json_encode([

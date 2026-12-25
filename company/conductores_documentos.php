@@ -603,7 +603,7 @@ function handlePost($db, $sessionUser) {
                 }
             } catch (Exception $mailError) {
                 // Log error but don't fail transaction
-                error_log("Error enviando email conductor: " . $mailError->getMessage());
+                error_log("Error enviando email conductor: " . get_class($mailError));
             }
 
             $db->commit();
@@ -796,7 +796,7 @@ function handlePost($db, $sessionUser) {
                     Mailer::sendConductorApprovedEmail($conductorData['email'], $nombreCompleto, $mailData, $empresaData);
                 }
             } catch (Exception $mailError) {
-                error_log("Error enviando email de aprobación: " . $mailError->getMessage());
+                error_log("Error enviando email de aprobación: " . get_class($mailError));
             }
 
             $db->commit();
@@ -885,7 +885,7 @@ function handlePost($db, $sessionUser) {
                 }
             } catch (Exception $mailError) {
                 // Log error but don't fail transaction
-                error_log("Error enviando email de rechazo: " . $mailError->getMessage());
+                error_log("Error enviando email de rechazo: " . get_class($mailError));
             }
 
             $db->commit();

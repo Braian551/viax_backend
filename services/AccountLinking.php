@@ -272,7 +272,7 @@ final class AccountLinking
             require_once __DIR__ . '/EmailService.php';
             $sent = (new EmailService($db))->sendCustomEmail($user['email'], $user['nombre'],
                 'Verifica tu correo de VIAX', '<p>Tu código de verificación es <strong>' . $code . '</strong>.</p>',
-                'Tu código de verificación es ' . $code . '.');
+                'Tu código de verificación es ' . $code . '.', 'resend_verification');
             if (!$sent) {
                 $db->prepare('UPDATE account_link_challenges SET email_code_hash = NULL WHERE token_hash = ?')
                     ->execute([self::hash($token)]);

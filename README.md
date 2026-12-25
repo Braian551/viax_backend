@@ -45,34 +45,54 @@ git pull origin main
 tail -f /var/log/nginx/error.log
 ```
 
-## ✉️ Configuración de Correo (SMTP seguro)
+## Correo transaccional con Brevo
 
-El envío de correos ahora usa un servicio centralizado en `services/EmailService.php`.
+El backend envía todos los correos mediante la API REST de Brevo. No utiliza
+Gmail SMTP ni dispone de un proveedor alternativo. El remitente debe estar
+verificado en Brevo.
 
-### Variables de entorno requeridas
-
-Crear archivo `.env` en la raíz de `backend/` (puedes basarte en `.env.example`):
+Configura estas variables en el gestor de secretos del backend o en su archivo
+`.env` privado. Usa la clave de la pestaña **Claves API** de Brevo, no una
+clave SMTP. Nunca publiques la clave en Git, registros o aplicaciones cliente.
 
 ```env
-APP_ENV=production
-MAIL_PROVIDER=smtp
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=587
-SMTP_USER=tu_correo_sistema@gmail.com
-SMTP_PASS=tu_app_password_de_gmail
-SMTP_FROM_EMAIL=tu_correo_sistema@gmail.com
-SMTP_FROM_NAME=Viax
-RATE_LIMIT_IP_PER_HOUR=15
-RATE_LIMIT_USER_PER_HOUR=5
-RATE_LIMIT_BLOCK_MINUTES=120
-RATE_LIMIT_SECRET=usa-una-cadena-larga-aleatoria
+BREVO_API_KEY=
+BREVO_SENDER_EMAIL=no-reply@viaxcol.online
+BREVO_SENDER_NAME=VIAX
+BREVO_API_URL=https://api.brevo.com/v3
+BREVO_ASYNC_ENABLED=false
+EMAIL_QUEUE_ENCRYPTION_KEY=
 ```
 
-### Seguridad
+La verificación, recuperación y eliminación de cuentas se envían de forma
+síncrona y mantienen los límites de solicitudes. Los resúmenes de viajes pueden
+encolarse activando `BREVO_ASYNC_ENABLED`. Antes de activarlo, aplica la
+migración `077_email_outbox.sql`, configura una clave independiente de 32 bytes
+codificada en Base64 y programa `php scripts/email_outbox_worker.php` desde
+el directorio del backend. La cola cifra el contenido, limita los reintentos y
+elimina el contenido al terminar. Los registros de entrega se conservan hasta
+30 días. Conserva la clave mientras existan mensajes pendientes.
 
-- Nunca hardcodear credenciales SMTP en archivos PHP.
-- Logs de correo y abuso quedan en `storage/logs/email.log`.
-- El acceso web a `storage/` y `storage/logs/` está bloqueado con `.htaccess`.
+Los envíos usan claves de idempotencia y reintentan errores de red, límites de
+solicitudes y errores del servidor. La ventana de deduplicación de Brevo es
+limitada. Los errores permanentes se registran sin contenido del mensaje. El
+identificador devuelto por Brevo permite consultar el envío en su panel.
+
+Para validar sin enviar correos reales, ejecuta
+`php scripts/test_brevo_mail.php`. Antes de desplegar, configura la clave API,
+realiza un envío a un buzón de prueba autorizado y confirma su recepción. Los
+cambios de código no modifican la configuración ni despliegan producción.
+
+Para la prueba real, configura `BREVO_TEST_RECIPIENT` con un buzón de prueba
+autorizado y ejecuta `php scripts/send_brevo_test.php --send`. Comprueba la
+recepción y el identificador devuelto. El script no se ejecuta en integración
+continua.
+
+Antes de publicar en producción, conserva la versión anterior y su
+configuración segura para una reversión manual. Verifica las migraciones
+pendientes y el trabajador de la cola si se habilita el envío asíncrono.
+No revoques credenciales anteriores hasta revisar sus consumidores y confirmar
+la entrega con Brevo. No cambies la configuración de TRACON.
 
 ## 📄 Licencia
 

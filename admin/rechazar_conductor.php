@@ -115,7 +115,7 @@ try {
                 Mailer::sendConductorRejectedEmail($conductorData['email'], $nombreCompleto, [], $motivo);
             }
         } catch (Exception $mailError) {
-            error_log("Error enviando email de rechazo a conductor $conductor_id: " . $mailError->getMessage());
+            error_log("Error enviando email de rechazo a conductor $conductor_id: " . get_class($mailError));
         }
 
         http_response_code(200);

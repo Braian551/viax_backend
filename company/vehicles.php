@@ -542,7 +542,7 @@ function enviarEmailDesactivacionVehiculo($email, $nombreConductor, $nombreEmpre
         );
         
     } catch (Exception $e) {
-        error_log("Error enviando email desactivación vehículo: " . $e->getMessage());
+        error_log("Error enviando email desactivación vehículo: " . get_class($e));
         return false;
     }
 }

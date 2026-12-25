@@ -156,7 +156,7 @@ try {
             $emailService->sendWelcomeEmail($email);
         } catch (Throwable $e) {
             // No interrumpir el registro si falla el correo
-            error_log("Error enviando email de bienvenida: " . $e->getMessage());
+            error_log("Error enviando email de bienvenida: " . get_class($e));
         }
     }
 

@@ -3,12 +3,14 @@
 require_once __DIR__ . '/../config/bootstrap.php';
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/MailProviderInterface.php';
-require_once __DIR__ . '/SmtpMailProvider.php';
+require_once __DIR__ . '/BrevoMailProvider.php';
+require_once __DIR__ . '/EmailTemplate.php';
 require_once __DIR__ . '/EmailRateLimiter.php';
 require_once __DIR__ . '/SecurityLogger.php';
 
 class EmailService {
     private MailProviderInterface $provider;
+    private PDO $db;
     private EmailRateLimiter $rateLimiter;
     private SecurityLogger $logger;
 
@@ -21,13 +23,14 @@ class EmailService {
             $connection = $database->getConnection();
         }
 
+        $this->db = $connection;
         $this->rateLimiter = new EmailRateLimiter($connection, $this->logger);
         $this->provider = $provider ?: $this->buildProvider();
     }
 
     public function sendVerificationEmail(string $email, string $token): bool {
         $safeName = $this->extractNameFromEmail($email);
-        $subject = "Tu código de verificación Viax: {$token}";
+        $subject = 'Verifica tu cuenta de VIAX';
 
         $htmlBody = $this->wrapEmailTemplate(
             "<p>Hola {$safeName},</p>\n             <p>Usa este código para verificar tu cuenta en Viax:</p>\n             <h2 style='letter-spacing:4px'>{$token}</h2>\n             <p>Este código vence en 10 minutos.</p>"
@@ -38,7 +41,7 @@ class EmailService {
 
     public function sendPasswordResetEmail(string $email, string $token): bool {
         $safeName = $this->extractNameFromEmail($email);
-        $subject = "Recuperación de contraseña Viax: {$token}";
+        $subject = 'Recupera tu contraseña de VIAX';
 
         $htmlBody = $this->wrapEmailTemplate(
             "<p>Hola {$safeName},</p>\n             <p>Recibimos una solicitud para restablecer tu contraseña.</p>\n             <h2 style='letter-spacing:4px'>{$token}</h2>\n             <p>Este código vence en 10 minutos.</p>\n             <p>Si no hiciste esta solicitud, ignora este mensaje.</p>"
@@ -49,7 +52,7 @@ class EmailService {
 
     public function sendAccountDeletionVerificationEmail(string $email, string $token): bool {
         $safeName = $this->extractNameFromEmail($email);
-        $subject = "Confirma eliminación de cuenta Viax: {$token}";
+        $subject = 'Confirma la eliminación de tu cuenta de VIAX';
 
         $htmlBody = $this->wrapEmailTemplate(
             "<p>Hola {$safeName},</p>\n             <p>Recibimos una solicitud para eliminar tu cuenta en Viax.</p>\n             <p>Usa este código para confirmar la solicitud:</p>\n             <h2 style='letter-spacing:4px'>{$token}</h2>\n             <p>Este código vence en 10 minutos.</p>\n             <p>Si no hiciste esta solicitud, ignora este mensaje y cambia tu contraseña.</p>"
@@ -74,18 +77,26 @@ class EmailService {
         string $name,
         string $subject,
         string $htmlBody,
-        ?string $altBody = null
+        ?string $altBody = null,
+        ?string $limitedAction = null
     ): bool {
+        if (!str_contains(strtolower($htmlBody), '<html')) {
+            $htmlBody = EmailTemplate::wrap($htmlBody);
+        }
+        if ($limitedAction !== null) {
+            return $this->sendWithLimit($limitedAction, $email, $name, $subject, $htmlBody,
+                $altBody ?? EmailTemplate::plainText($htmlBody));
+        }
         try {
             $sent = $this->provider->send($email, $name, $subject, $htmlBody, $altBody);
-            $this->logger->info('Custom email sent', [
+            $this->logger->info('Custom email processed', [
                 'email_hash' => hash('sha256', strtolower($email)),
             ]);
             return $sent;
         } catch (Throwable $exception) {
             $this->logger->error('Custom email failure', [
                 'email_hash' => hash('sha256', strtolower($email)),
-                'error' => $exception->getMessage(),
+                'error_type' => get_class($exception),
             ]);
             return false;
         }
@@ -178,6 +189,20 @@ class EmailService {
             "Total pagado: {$totalCop} COP\n" .
             "Soporte: {$supportUrl}";
 
+        if (filter_var(env_value('BREVO_ASYNC_ENABLED', false), FILTER_VALIDATE_BOOLEAN)) {
+            try {
+                require_once __DIR__ . '/EmailOutbox.php';
+                $outbox = new EmailOutbox($this->db);
+                return $outbox->enqueue('trip_completed_summary:' . $tripIdRaw . ':' . strtolower($email), [
+                    'email' => $email, 'name' => $safeName, 'subject' => $subject,
+                    'html' => $htmlBody, 'text' => $altBody,
+                ]);
+            } catch (Throwable $error) {
+                $this->logger->error('No se pudo encolar el resumen de viaje', ['error_type' => get_class($error)]);
+                return false;
+            }
+        }
+
         return $this->sendWithLimit(
             'trip_completed_summary',
             $email,
@@ -202,7 +227,7 @@ class EmailService {
             $this->rateLimiter->assertAllowed($action, $ip, $email);
             $sent = $this->provider->send($email, $name, $subject, $htmlBody, $altBody);
 
-            $this->logger->info('Email sent', [
+            $this->logger->info($sent ? 'Email sent' : 'Email suppressed', [
                 'action' => $action,
                 'email_hash' => hash('sha256', strtolower($email)),
             ]);
@@ -213,7 +238,7 @@ class EmailService {
                 'action' => $action,
                 'email_hash' => hash('sha256', strtolower($email)),
                 'ip_hash' => hash('sha256', $ip),
-                'error' => $exception->getMessage(),
+                'error_type' => get_class($exception),
             ]);
 
             return false;
@@ -221,18 +246,7 @@ class EmailService {
     }
 
     private function buildProvider(): MailProviderInterface {
-        $provider = strtolower((string) env_value('MAIL_PROVIDER', 'smtp'));
-
-        switch ($provider) {
-            case 'smtp':
-                return new SmtpMailProvider();
-            case 'sendgrid':
-            case 'resend':
-            case 'ses':
-                throw new RuntimeException("Mail provider '{$provider}' no está implementado aún.");
-            default:
-                throw new RuntimeException('MAIL_PROVIDER inválido. Usa smtp, sendgrid, resend o ses.');
-        }
+        return new BrevoMailProvider();
     }
 
     private function extractNameFromEmail(string $email): string {
@@ -266,38 +280,6 @@ class EmailService {
     }
 
     private function wrapEmailTemplate(string $content): string {
-        $year = (new DateTimeImmutable('now', new DateTimeZone('America/Bogota')))->format('Y');
-        $logoUrl = trim((string)env_value('EMAIL_LOGO_URL', ''));
-        if ($logoUrl === '') {
-            $logoUrl = 'https://viaxcol.online/logo.png?v=20260315';
-        }
-        $safeLogoUrl = htmlspecialchars($logoUrl, ENT_QUOTES, 'UTF-8');
-
-        $logoBlock = "
-            <table role='presentation' cellpadding='0' cellspacing='0' border='0' align='center' style='margin:0 auto 14px auto;'>
-                <tr>
-                    <td align='center' valign='middle' style='width:78px; height:78px; border-radius:20px; background:#ffffff; box-shadow:0 6px 18px rgba(33,150,243,0.25); border:1px solid #BBDEFB;'>
-                        <img src='{$safeLogoUrl}' alt='Viax' style='display:block; width:58px; height:58px; margin:0 auto; object-fit:contain;' />
-                    </td>
-                </tr>
-            </table>
-        ";
-
-        return "
-            <div style='font-family: Segoe UI, -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif; max-width: 640px; margin: 0 auto; color: #0f172a; background:#ffffff; border:1px solid #dbe8f6; border-radius: 22px; overflow: hidden;'>
-                <div style='padding: 28px 24px 22px 24px; text-align: center; background:#2196F3;'>
-                    {$logoBlock}
-                    <h1 style='font-size: 28px; letter-spacing: 0.2px; margin: 0; color: #ffffff; font-weight: 800;'>Viax</h1>
-                    <p style='margin: 8px 0 0 0; color: rgba(255,255,255,0.95); font-size: 14px;'>Movilidad inteligente, segura y confiable</p>
-                </div>
-                <div style='padding: 24px; background: #f8fbff; border-top-left-radius: 28px; border-top-right-radius: 28px;'>
-                    <div style='background:#ffffff; border:1px solid #e2e8f0; border-radius:18px; padding:22px;'>
-                    {$content}
-                    </div>
-                    <p style='margin:18px 8px 0 8px; color:#475569; font-size:12px; text-align:center;'>Este es un correo automático del sistema Viax.</p>
-                    <p style='margin:10px 8px 0 8px; color:#94a3b8; font-size:12px; text-align:center;'>&copy; {$year} Viax Technology S.A.S. | viaxcol.online | NIT 902040253-1</p>
-                </div>
-            </div>
-        ";
+        return EmailTemplate::wrap($content);
     }
 }

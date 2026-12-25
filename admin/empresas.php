@@ -422,7 +422,7 @@ function updateEmpresa($db, $input) {
                 require_once __DIR__ . '/../utils/Mailer.php';
                 Mailer::sendCompanyStatusChangeEmail($toEmail, $toName, $currentEmpresa, $newState);
             } catch (Exception $e) {
-                error_log("Error enviando email de cambio de estado: " . $e->getMessage());
+                error_log("Error enviando email de cambio de estado: " . get_class($e));
             }
         }
     }
@@ -470,7 +470,7 @@ function updateEmpresa($db, $input) {
             require_once __DIR__ . '/../utils/Mailer.php';
             Mailer::sendCompanyEditedEmail($toEmail, $toName, $currentEmpresa, $changes);
         } catch (Exception $e) {
-            error_log("Error enviando email de edición: " . $e->getMessage());
+            error_log("Error enviando email de edición: " . get_class($e));
         }
     }
     
@@ -555,7 +555,7 @@ function rejectEmpresa($db, $input) {
             Mailer::sendCompanyRejectedEmail($toEmail, $toName, $empresa, $reason);
         }
     } catch (Exception $e) {
-        error_log("Error enviando email de rechazo: " . $e->getMessage());
+        error_log("Error enviando email de rechazo: " . get_class($e));
         // Continuamos con la eliminación aunque falle el email (o podríamos detenerlo)
         // Decisión: Continuar para no bloquear al admin, pero loguear.
     }
@@ -614,7 +614,7 @@ function deleteEmpresa($db, $input) {
             Mailer::sendCompanyDeletedEmail($toEmail, $toName, $empresa);
         }
     } catch (Exception $e) {
-        error_log("Error enviando email de eliminación: " . $e->getMessage());
+        error_log("Error enviando email de eliminación: " . get_class($e));
         // Continuamos con la eliminación aunque falle el email
     }
     
@@ -753,7 +753,7 @@ function toggleEmpresaStatus($db, $input) {
                 }
             }
         } catch (Exception $e) {
-            error_log("Error enviando email toggle status: " . $e->getMessage());
+            error_log("Error enviando email toggle status: " . get_class($e));
         }
     }
     
@@ -878,7 +878,7 @@ function sendApprovalEmail($email, $nombreEmpresa, $representante) {
         error_log("Email de aprobación enviado a: {$email}");
         
     } catch (\Exception $e) {
-        error_log("Error enviando email de aprobación: " . $e->getMessage());
+        error_log("Error enviando email de aprobación: " . get_class($e));
     }
 }
 
@@ -893,10 +893,10 @@ function sendRejectionEmail($email, $nombreEmpresa, $representante, $motivo) {
         ];
 
         Mailer::sendCompanyRejectedEmail($email, $representante, $mailData, $motivo);
-        error_log("Email de rechazo enviado a: {$email}");
+        error_log("Email de rechazo enviado");
         
     } catch (\Exception $e) {
-        error_log("Error enviando email de rechazo: " . $e->getMessage());
+        error_log("Error enviando email de rechazo: " . get_class($e));
     }
 }
 

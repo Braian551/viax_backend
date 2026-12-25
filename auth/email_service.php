@@ -4,12 +4,15 @@ require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../services/EmailService.php';
 
 try {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+        sendJsonResponse(false, 'Método no permitido.', [], 405, 'METHOD_NOT_ALLOWED');
+    }
     $input = getJsonInput();
     $email = filter_var($input['email'] ?? '', FILTER_VALIDATE_EMAIL);
     $code = (string) ($input['code'] ?? '');
     $type = $input['type'] ?? 'verification';
 
-    if (!$email || strlen($code) !== 4) {
+    if (!$email || !preg_match('/^[0-9]{4}$/D', $code) || !in_array($type, ['verification', 'password_recovery'], true)) {
         sendJsonResponse(false, 'Datos incompletos o inválidos (se esperan 4 dígitos).', [], 400, 'VALIDATION_ERROR');
     }
 
@@ -27,6 +30,6 @@ try {
 
     sendJsonResponse(true, 'Correo enviado correctamente.');
 } catch (Throwable $e) {
-    error_log('Email service error: ' . $e->getMessage());
+    error_log('[email-service] error ' . get_class($e));
     sendJsonResponse(false, 'No se pudo enviar el correo en este momento. Intenta más tarde.', [], 500, 'EMAIL_SEND_FAILED');
 }

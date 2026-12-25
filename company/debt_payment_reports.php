@@ -80,11 +80,11 @@ function sendConductorPaymentEmail(array $conductor, string $subject, string $me
     try {
         $sent = Mailer::sendEmail($email, $nombre, $subject, $message);
         if (!$sent) {
-            error_log('[debt_payment_reports] Mailer::sendEmail devolvió false. email=' . $email . ' subject=' . $subject);
+            error_log('[debt_payment_reports] No se pudo enviar la notificación.');
         }
         return (bool)$sent;
     } catch (Throwable $e) {
-        error_log('[debt_payment_reports] Error enviando email a conductor: ' . $e->getMessage());
+        error_log('[debt_payment_reports] Error de correo: ' . get_class($e));
         return false;
     }
 }

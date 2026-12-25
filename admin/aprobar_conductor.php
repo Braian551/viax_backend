@@ -136,7 +136,7 @@ try {
                 Mailer::sendConductorApprovedEmail($conductorData['email'], $nombreCompleto, $mailData);
             }
         } catch (Exception $mailError) {
-            error_log("Error enviando email de aprobación a conductor $conductor_id: " . $mailError->getMessage());
+            error_log("Error enviando email de aprobación a conductor $conductor_id: " . get_class($mailError));
         }
 
         try {

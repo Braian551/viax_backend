@@ -50,3 +50,17 @@ La prueba aislada de Redis cubre también el historial, el reparto de cola y los
 El supervisor ejecuta hasta cuatro búsquedas simultáneas por servidor. Cada solicitud permanece en la lista de trabajos en curso de Redis hasta que termina su proceso. Al reiniciar el supervisor, los trabajos pendientes vuelven a la cola priorizada. Los bloqueos por solicitud y conductor evitan ofertas simultáneas duplicadas. Se requiere un supervisor por servidor.
 
 `scripts/test_dispatch_process_pool.php` verifica concurrencia, recuperación y reintentos con un Redis aislado mediante `VIAX_TEST_REDIS_SOCKET`.
+
+## Recuperación de disponibilidad
+
+Si el índice geográfico no devuelve candidatos elegibles, el despacho consulta
+ubicaciones persistidas dentro del radio y la ventana de vigencia de 90 segundos.
+Se mantienen los filtros de documentos, disponibilidad, vehículo, empresa,
+bloqueos, ofertas y espera entre intentos. Un estado explícito fuera de línea o
+en viaje impide ofrecer la solicitud. La consulta de recuperación se reutiliza
+durante un máximo de tres segundos por proceso.
+
+El registro del trabajador incluye búsquedas sin conductores elegibles cada
+30 segundos como máximo. `scripts/test_matching_availability.php` comprueba
+alias, filtros y recuperación con datos simulados, sin conectarse a una base
+de datos.

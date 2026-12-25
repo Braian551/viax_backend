@@ -36,12 +36,116 @@ class RideMatchingService
     ): array
     {
         $candidates = DriverGeoService::searchAvailableNearby($lat, $lng, $radiusKm, 60);
-        if (empty($candidates)) {
-            return [];
+        if ($candidates) {
+            $candidateIds = array_values(array_unique(array_map(static fn($c) => (int)$c['id'], $candidates)));
+            $ranked = self::rankCandidatesFromIds($db, $lat, $lng, $candidateIds, $limit, $vehicleType, $companyId, $candidates, $requestUserId);
+            if ($ranked) {
+                return $ranked;
+            }
         }
 
-        $candidateIds = array_values(array_unique(array_map(static fn($c) => (int)$c['id'], $candidates)));
+        // La ubicación persistida puede seguir vigente si expiró el índice de Redis.
+        // Se aplican las mismas restricciones de elegibilidad al recuperar candidatos.
+        $candidates = self::recentDatabaseCandidates($db, $lat, $lng, $radiusKm, $vehicleType, $companyId);
+        $candidateIds = array_column($candidates, 'id');
         return self::rankCandidatesFromIds($db, $lat, $lng, $candidateIds, $limit, $vehicleType, $companyId, $candidates, $requestUserId);
+    }
+
+    /** Tipos almacenados que representan el mismo servicio solicitado. */
+    private static function vehicleAliases(string $type): array
+    {
+        $type = strtolower(trim($type));
+        $groups = [
+            ['moto', 'moto_standard'],
+            ['mototaxi', 'moto_taxi', 'moto taxi', 'motocarro'],
+            ['auto', 'carro', 'automovil', 'carro_carga', 'sedan'],
+            ['taxi'],
+        ];
+        foreach ($groups as $group) {
+            if (in_array($type, $group, true)) {
+                return $group;
+            }
+        }
+        return [$type];
+    }
+
+    /** Recupera ubicaciones recientes sin modificar el estado del conductor. */
+    private static function recentDatabaseCandidates(
+        PDO $db, float $lat, float $lng, float $radiusKm, ?string $vehicleType, ?int $companyId
+    ): array {
+        // Cada proceso atiende una búsqueda. Evitar repetir la consulta en cada sondeo.
+        static $cachedKey = null, $cachedAt = 0.0, $cachedCandidates = [];
+        $key = implode('|', [$lat, $lng, $radiusKm, $vehicleType ?? '', $companyId ?? '']);
+        if ($cachedKey === $key && microtime(true) - $cachedAt < 3.0) {
+            return $cachedCandidates;
+        }
+        $params = [];
+        $filters = '';
+        if ($vehicleType !== null && trim($vehicleType) !== '') {
+            $aliases = self::vehicleAliases($vehicleType);
+            $filters .= ' AND LOWER(BTRIM(dc.vehiculo_tipo)) IN (' . implode(',', array_fill(0, count($aliases), '?')) . ')';
+            array_push($params, ...$aliases);
+        }
+        if ($companyId !== null) {
+            $filters .= ' AND u.empresa_id = ?';
+            $params[] = $companyId;
+        }
+        $fresh = DriverGeoService::freshDriverWhereSql('dc', 'dll');
+        $eligible = DriverVerification::sqlEligible('dc');
+        $latest = 'dll.updated_at IS NOT NULL AND (dc.ultima_actualizacion IS NULL OR dll.updated_at >= dc.ultima_actualizacion)';
+        $query = "
+            WITH positions AS (
+                SELECT u.id,
+                    CASE WHEN $latest THEN COALESCE(dll.lat, dc.latitud_actual) ELSE dc.latitud_actual END AS lat,
+                    CASE WHEN $latest THEN COALESCE(dll.lng, dc.longitud_actual) ELSE dc.longitud_actual END AS lng
+                FROM usuarios u
+                JOIN detalles_conductor dc ON dc.usuario_id = u.id
+                LEFT JOIN drivers_live_location dll ON dll.conductor_id = u.id
+                WHERE u.tipo_usuario = 'conductor' AND u.es_activo = 1 AND dc.disponible = 1
+                  AND $eligible AND $fresh $filters
+            )
+            SELECT id, lat, lng FROM positions
+            WHERE lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?
+            ORDER BY POWER(lat - ?, 2) + POWER(lng - ?, 2)
+            LIMIT 200";
+        $latDelta = max(0.0, $radiusKm) / 110.5;
+        $lngDelta = max(0.0, $radiusKm) / (110.5 * max(0.01, abs(cos(deg2rad($lat)))));
+        array_push($params, $lat - $latDelta, $lat + $latDelta, $lng - $lngDelta, $lng + $lngDelta, $lat, $lng);
+        $stmt = $db->prepare($query);
+        $stmt->execute($params);
+        $candidates = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $distance = self::haversineKm($lat, $lng, (float)$row['lat'], (float)$row['lng']);
+            if ($distance <= $radiusKm) {
+                $candidates[] = ['id' => (int)$row['id'], 'distance_km' => $distance];
+            }
+        }
+        $cachedKey = $key;
+        $cachedAt = microtime(true);
+        return $cachedCandidates = $candidates;
+    }
+
+    /** Confirma disponibilidad antes de ofrecer, incluso si falta el índice temporal. */
+    public static function availableForDispatch(PDO $db, $redis, int $driverId, ?int $cityId): bool
+    {
+        $state = $redis->get('driver:' . $driverId . ':state');
+        if (is_string($state) && in_array(strtolower(trim($state)), ['offline', 'on_trip'], true)) {
+            return false;
+        }
+        if (DriverGeoService::isDriverAvailable($redis, $driverId, $cityId)) {
+            return true;
+        }
+        $fresh = DriverGeoService::freshDriverWhereSql('dc', 'dll');
+        $eligible = DriverVerification::sqlEligible('dc');
+        $stmt = $db->prepare("
+            SELECT 1 FROM usuarios u
+            JOIN detalles_conductor dc ON dc.usuario_id = u.id
+            LEFT JOIN drivers_live_location dll ON dll.conductor_id = u.id
+            WHERE u.id = ? AND u.tipo_usuario = 'conductor' AND u.es_activo = 1
+              AND dc.disponible = 1 AND $eligible AND $fresh
+            LIMIT 1");
+        $stmt->execute([$driverId]);
+        return (bool)$stmt->fetchColumn();
     }
 
     /**
@@ -78,8 +182,9 @@ class RideMatchingService
         $query .= " AND u.tipo_usuario = 'conductor' AND " . DriverVerification::sqlEligible('dc');
         $params = $ids;
         if ($vehicleType !== null && trim($vehicleType) !== '') {
-            $query .= ' AND dc.vehiculo_tipo = ?';
-            $params[] = $vehicleType;
+            $aliases = self::vehicleAliases($vehicleType);
+            $query .= ' AND LOWER(BTRIM(dc.vehiculo_tipo)) IN (' . implode(',', array_fill(0, count($aliases), '?')) . ')';
+            array_push($params, ...$aliases);
         }
         if ($companyId !== null) {
             $query .= ' AND u.empresa_id = ?';

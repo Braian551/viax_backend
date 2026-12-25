@@ -866,6 +866,7 @@ while (true) {
         $searchLatencyTotalMs = 0;
         $searchAttempts = 0;
         $nextStateCheck = 0;
+        $lastEmptySearchLogAt = 0;
 
         // Reabrir estados recuperables recientes sin romper asignaciones existentes.
         $estadoRide = strtolower(trim((string)($ride['estado'] ?? '')));
@@ -984,6 +985,15 @@ while (true) {
                 setSearchRadiusCache($redis, $requestId, $searchRadiusKm, SEARCH_RADIUS_MAX_KM, 180);
                 $offerCursor = 0;
                 if (empty($rankedAll)) {
+                    if (time() - $lastEmptySearchLogAt >= 30) {
+                        writeDispatchLog([
+                            'trip_id' => $requestId,
+                            'result' => 'no_eligible_drivers',
+                            'vehicle_type' => $ride['tipo_vehiculo'] ?? null,
+                            'radius_km' => $searchRadiusKm,
+                        ]);
+                        $lastEmptySearchLogAt = time();
+                    }
                     $phase = $expanded ? 'expanding_search' : 'limited_availability';
                     if (SearchMatchingExperience::search(
                         $redis, $requestId, $searchRadiusKm, SEARCH_RADIUS_MAX_KM, 0, $phase
@@ -1018,7 +1028,7 @@ while (true) {
                     continue;
                 }
 
-                if (!DriverGeoService::isDriverAvailable($redis, $driverId, $cityId)) {
+                if (!RideMatchingService::availableForDispatch($db, $redis, $driverId, $cityId)) {
                     continue;
                 }
 

@@ -95,6 +95,12 @@
 ~^/api/scripts/verify_system_json\.php$ health.php;
 /api/auth/profile auth/profile.php;
 /api/auth/profile.php auth/profile.php;
+/api/auth/update_profile auth/update_profile.php;
+/api/auth/update_profile.php auth/update_profile.php;
+/api/account/delete-request account/delete-request.php;
+/api/account/delete-request.php account/delete-request.php;
+/api/secure/account_number secure/account_number.php;
+/api/secure/account_number.php secure/account_number.php;
 /api/legal/accept legal/accept.php;
 /api/legal/accept.php legal/accept.php;
 /api/notifications/register_push_token notifications/register_push_token.php;

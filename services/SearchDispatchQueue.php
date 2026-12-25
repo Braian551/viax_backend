@@ -34,24 +34,30 @@ LUA, ['ride:' . $id . ':matching_experience'], 1);
     }
 
     /** Extrae de ambas colas compatibles y evita duplicar la misma solicitud. */
-    public static function pop($redis): ?int
+    public static function pop(
+        $redis,
+        ?string $inflight = null,
+        string $primary = 'dispatch:trip_queue',
+        string $fallback = 'ride_requests_queue'
+    ): ?int
     {
         $result = $redis->eval(<<<'LUA'
 local now = tonumber(redis.call('TIME')[1])
-local queue = KEYS[1]
-if redis.call('LLEN', queue) == 0 then queue = KEYS[2] end
-local entries = redis.call('LRANGE', queue, -64, -1)
-if #entries == 0 then return 0 end
 local normal, aged, oldest = nil, nil, nil
-for i = #entries, 1, -1 do
-    local id = entries[i]
-    if string.match(id, '^%d+$') and redis.call('EXISTS', 'lock:ride:' .. id) == 0 then
-        local key = 'ride:' .. id .. ':matching_experience'
-        local start = tonumber(redis.call('HGET', key, 'started_at'))
-        if start and now - start >= tonumber(ARGV[1]) then
-            if not oldest or start < oldest then aged, oldest = id, start end
-        elseif not normal then
-            normal = id
+for _, queue in ipairs({KEYS[1], KEYS[2]}) do
+    local entries = redis.call('LRANGE', queue, -64, -1)
+    for i = #entries, 1, -1 do
+        local id = entries[i]
+        if not string.match(id, '^%d+$') then
+            redis.call('LREM', queue, 1, id)
+        elseif redis.call('EXISTS', 'lock:ride:' .. id) == 0 then
+            local key = 'ride:' .. id .. ':matching_experience'
+            local start = tonumber(redis.call('HGET', key, 'started_at'))
+            if start and now - start >= tonumber(ARGV[1]) then
+                if not oldest or start < oldest then aged, oldest = id, start end
+            elseif not normal then
+                normal = id
+            end
         end
     end
 end
@@ -59,10 +65,10 @@ local streak = tonumber(redis.call('GET', KEYS[3]) or '0')
 local selected = aged or normal
 local priority = aged ~= nil
 if streak >= 2 and normal then selected, priority = normal, false end
-if not selected then selected = entries[#entries] end
-redis.call('LREM', queue, -1, selected)
-local other = queue == KEYS[1] and KEYS[2] or KEYS[1]
-redis.call('LREM', other, -1, selected)
+if not selected then return 0 end
+redis.call('LREM', KEYS[1], -1, selected)
+redis.call('LREM', KEYS[2], -1, selected)
+if ARGV[2] == '1' then redis.call('LPUSH', KEYS[4], selected) end
 if priority then
     redis.call('SET', KEYS[3], math.min(streak + 1, 2), 'EX', 3600)
 else
@@ -74,8 +80,8 @@ if redis.call('HEXISTS', key, 'started_at') == 1 and redis.call('EXISTS', 'lock:
     redis.call('HINCRBY', key, 'version', 1)
 end
 return tonumber(selected) or 0
-LUA, ['dispatch:trip_queue', 'ride_requests_queue', 'dispatch:priority_streak',
-            (string)self::PRIORITY_AFTER_SECONDS], 3);
+LUA, [$primary, $fallback, 'dispatch:priority_streak', $inflight ?? '',
+            (string)self::PRIORITY_AFTER_SECONDS, $inflight === null ? '0' : '1'], 4);
         return (int)$result > 0 ? (int)$result : null;
     }
 

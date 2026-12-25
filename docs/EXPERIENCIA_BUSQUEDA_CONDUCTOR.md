@@ -44,3 +44,9 @@ La autorización se registra mediante `user/authorize_search_extension.php`.
 La cola selecciona solicitudes con al menos 30 segundos de espera antes de las nuevas. Tras dos extracciones prioritarias se atiende una normal si existe. La prioridad actúa al extraer de la cola y no interrumpe solicitudes en proceso. `priority_level`, `next_escalation_at`, `server_time`, `active_offers_count`, `rejected_offers_count`, `expired_offers_count` y el último resultado acompañan el resumen. No se modifican precios ni criterios de elegibilidad. Las solicitudes gestionadas por PHP se identifican ante el servicio de despacho para evitar ofertas duplicadas.
 
 La prueba aislada de Redis cubre también el historial, el reparto de cola y los resultados de varias ofertas. La aceptación simultánea requiere validar la transacción con una base de datos de pruebas.
+
+## Concurrencia del despacho
+
+El supervisor ejecuta hasta cuatro búsquedas simultáneas por servidor. Cada solicitud permanece en la lista de trabajos en curso de Redis hasta que termina su proceso. Al reiniciar el supervisor, los trabajos pendientes vuelven a la cola priorizada. Los bloqueos por solicitud y conductor evitan ofertas simultáneas duplicadas. Se requiere un supervisor por servidor.
+
+`scripts/test_dispatch_process_pool.php` verifica concurrencia, recuperación y reintentos con un Redis aislado mediante `VIAX_TEST_REDIS_SOCKET`.

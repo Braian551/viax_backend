@@ -12,6 +12,7 @@ require_once __DIR__ . '/../services/SearchPresence.php';
 require_once __DIR__ . '/../services/SearchMatchingExperience.php';
 require_once __DIR__ . '/../services/SearchLifecycle.php';
 require_once __DIR__ . '/../services/SearchRadiusPolicy.php';
+require_once __DIR__ . '/../services/DispatchProcessPool.php';
 require_once __DIR__ . '/../utils/TripOfferPushQueue.php';
 
 const DISPATCH_QUEUE_KEY = 'dispatch:trip_queue';
@@ -812,17 +813,32 @@ if (!$redis) {
 $database = new Database();
 $db = $database->getConnection();
 
+// El supervisor conserva cada solicitud en Redis hasta que termina su proceso.
+$singleRequestId = null;
+if (isset($argv[1])) {
+    if (!preg_match('/^--request-id=([1-9][0-9]*)$/', $argv[1], $match)) {
+        fwrite(STDERR, "Argumento de despacho inválido.\n");
+        exit(1);
+    }
+    $singleRequestId = (int)$match[1];
+}
+$pool = $singleRequestId === null
+    ? new DispatchProcessPool($redis, DISPATCH_QUEUE_KEY, DISPATCH_QUEUE_FALLBACK, __FILE__, 4)
+    : null;
+if ($pool) $pool->recover();
+$processed = false;
+
 while (true) {
     try {
         expireSearchesPeriodically($db, $redis);
-        $requestId = SearchDispatchQueue::pop($redis);
-        if ($requestId === null) {
-            sleep(1);
+        if ($pool) {
+            $pool->tick();
+            usleep(100000);
             continue;
         }
-        if ($requestId <= 0) {
-            continue;
-        }
+        if ($processed) break;
+        $processed = true;
+        $requestId = $singleRequestId;
 
         $ride = fetchRideRequest($db, $requestId);
         if (!$ride || !isRequestStillPending($ride)) {
@@ -830,7 +846,8 @@ while (true) {
         }
 
         if (!acquireTripProcessLock($redis, $requestId)) {
-            continue;
+            // Reintentar si un bloqueo anterior sigue vigente.
+            exit(75);
         }
 
         try {
@@ -1154,6 +1171,7 @@ while (true) {
             'dispatch_time_ms' => 0,
             'error' => $e->getMessage(),
         ]);
+        if ($singleRequestId !== null) exit(1);
         usleep(300000);
     }
 }

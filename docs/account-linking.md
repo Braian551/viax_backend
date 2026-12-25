@@ -12,7 +12,7 @@ El correo privado de Apple puede ser distinto del correo de VIAX. En ese caso, v
 
 ## Migración y despliegue
 
-Aplicar `075_account_linking.sql` después de 073 y 074, con respaldo verificado de PostgreSQL. La migración conserva IDs y relaciones. Revisa previamente duplicados de correo normalizado, `google_id` y `apple_id` y los valores históricos de `auth_provider`. La columna `password_enabled` se inicializa desde ese valor. Si hay datos históricos ambiguos, deben revisarse antes de habilitar el cambio.
+Aplicar `075_account_linking.sql` después de 073 y 074, con respaldo verificado de PostgreSQL. La migración conserva IDs y relaciones. Revisa previamente duplicados de correo normalizado, `google_id` y `apple_id` y los valores históricos de `auth_provider`. La columna `password_enabled` se inicializa desde ese valor. Si hay datos históricos ambiguos, deben revisarse antes de habilitar el cambio. El operador puede fijar `viax.expected_password_backfill_count` mediante `PGOPTIONS` para detener la migración si cambia el número autorizado de cuentas por inicializar.
 
 El rollback de SQL descarta únicamente desafíos temporales y conserva identidades, contraseñas, indicadores y auditoría. Coordina la reversión de código y revisa los accesos antes de reabrir el servicio. No reviertas a una versión que permita establecer contraseñas sin verificar identidad.
 

@@ -1,5 +1,15 @@
 -- Ejecutar después de 073 y 074. No modifica las relaciones de los usuarios.
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS password_enabled BOOLEAN;
+-- Si el operador fija un límite, detiene la migración ante cambios en el número autorizado.
+DO $$
+DECLARE
+    expected TEXT := current_setting('viax.expected_password_backfill_count', true);
+BEGIN
+    IF expected IS NOT NULL AND expected <> '' AND
+       (SELECT count(*) FROM usuarios WHERE password_enabled IS NULL) <> expected::bigint THEN
+        RAISE EXCEPTION 'El número de cuentas por inicializar cambió. Revisa el alcance autorizado.';
+    END IF;
+END $$;
 UPDATE usuarios SET password_enabled = (COALESCE(auth_provider, 'email') = 'email')
 WHERE password_enabled IS NULL;
 ALTER TABLE usuarios ALTER COLUMN password_enabled SET DEFAULT TRUE;

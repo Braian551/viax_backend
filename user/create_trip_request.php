@@ -901,6 +901,20 @@ try {
         error_log('[create_trip_request] dispatch queue warning: ' . $e->getMessage());
     }
     
+} catch (PDOException $e) {
+    if (isset($db) && $db->inTransaction()) {
+        $db->rollBack();
+    }
+
+    // Evitar exponer consultas o datos de la solicitud en la respuesta.
+    error_log('[create_trip_request] database error SQLSTATE=' . $e->getCode());
+    if (php_sapi_name() !== 'cli') {
+        http_response_code(500);
+    }
+    echo json_encode([
+        'success' => false,
+        'message' => 'No pudimos crear tu solicitud de viaje. Intenta nuevamente.',
+    ]);
 } catch (Throwable $e) {
     // Revertir transacción en caso de error
     if (isset($db) && $db->inTransaction()) {

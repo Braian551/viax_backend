@@ -6,7 +6,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Access-Control-Allow-Origin: ' . $viaxOrigin);
     header('Vary: Origin');
 }
-require_once '../config/database.php';
+require_once __DIR__ . '/../config/database.php';
 
 try {
     $database = new Database();
@@ -14,7 +14,7 @@ try {
 
     $query = isset($_GET['query']) ? trim($_GET['query']) : '';
 
-    // Helper to unaccent PHP string
+    // Quitar los acentos del texto de búsqueda.
     function unaccent($str) {
         $unwanted = [
             'á'=>'a', 'é'=>'e', 'í'=>'i', 'ó'=>'o', 'ú'=>'u',
@@ -24,39 +24,36 @@ try {
         return strtr($str, $unwanted);
     }
     
-    // Helper to convert logo URL to proxy URL
+    // Conservar las claves de almacenamiento para que la app use su proxy.
     function convertLogoUrl($logoUrl) {
         if (empty($logoUrl)) {
             return null;
         }
         
-        // If already a proxy URL, return as is
+        // Conservar las URL que ya usan el proxy.
         if (strpos($logoUrl, 'r2_proxy.php') !== false) {
             return $logoUrl;
         }
         
-        // If direct R2 URL, extract the key
+        // Extraer la clave de las URL directas de R2.
         if (strpos($logoUrl, 'r2.dev/') !== false) {
             $parts = explode('r2.dev/', $logoUrl);
             $logoUrl = end($parts);
         }
         
-        // If already a complete URL from another domain, return as is
+        // Conservar las URL externas completas.
         if (strpos($logoUrl, 'http://') === 0 || strpos($logoUrl, 'https://') === 0) {
             return $logoUrl;
         }
         
-        // Convert relative path to proxy URL
-        $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-        $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
-        return "$protocol://$host/viax/backend/r2_proxy.php?key=" . urlencode($logoUrl);
+        // La aplicación construye la URL del proxy a partir de esta clave.
+        return $logoUrl;
     }
 
     $sql = "SELECT id, nombre, logo_url FROM empresas_transporte WHERE estado = 'activo'";
     
     if (!empty($query)) {
-        // Use TRANSLATE in SQL to ignore accents in DB Column
-        // Use unaccent() in PHP to ignore accents in Input
+        // Ignorar los acentos tanto en la columna como en la búsqueda.
         $sql .= " AND (
             translate(nombre, 'áéíóúÁÉÍÓÚñÑ', 'aeiouAEIOUnN') ILIKE :query 
             OR nit ILIKE :query
@@ -75,7 +72,7 @@ try {
     $stmt->execute();
     $companies = $stmt->fetchAll(PDO::FETCH_ASSOC);
     
-    // Convert logo URLs
+    // Normalizar las referencias de los logotipos.
     foreach ($companies as &$company) {
         $company['logo_url'] = convertLogoUrl($company['logo_url']);
     }
@@ -83,6 +80,7 @@ try {
     echo json_encode(['success' => true, 'data' => $companies]);
 
 } catch (Exception $e) {
-    echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+    http_response_code(500);
+    echo json_encode(['success' => false, 'message' => 'No pudimos consultar las empresas.']);
 }
 ?>

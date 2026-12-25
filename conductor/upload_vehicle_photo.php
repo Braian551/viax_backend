@@ -27,14 +27,14 @@ try {
     $database = new Database();
     $db = $database->getConnection();
 
-    // Check basic parameters
+    // Comprobar los parámetros requeridos.
     if (!isset($_POST['conductor_id']) || !isset($_FILES['image'])) {
         throw new Exception('Faltan datos requeridos (conductor_id o image)');
     }
 
     $conductor_id = ConductorWriteAccess::requireOwner($db, $_POST['conductor_id']);
     
-    // Validate user exists (don't check tipo_usuario because they are still 'cliente' during registration)
+    // Durante el registro el usuario todavía puede ser cliente.
     $stmt = $db->prepare("SELECT id FROM usuarios WHERE id = :id");
     $stmt->bindParam(':id', $conductor_id);
     $stmt->execute();
@@ -43,8 +43,8 @@ try {
         throw new Exception('Usuario no encontrado');
     }
 
-    // Handle File Upload using R2
-    require_once '../config/R2Service.php';
+    // Preparar la carga a R2.
+    require_once __DIR__ . '/../config/R2Service.php';
     
     $file = $_FILES['image'];
     $extension = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
@@ -56,13 +56,14 @@ try {
     if ($file['size'] > 5 * 1024 * 1024 || ($allowed[$extension] ?? null) !== $mime) {
         throw new Exception('La foto del vehículo no es válida');
     }
-    $filename = 'vehicle/' . $conductor_id . '_' . time() . '.' . $extension;
+    $filename = 'vehicle/' . $conductor_id . '_' . (int)(microtime(true) * 1000000) . '.' . $extension;
     
     $r2 = new R2Service();
-    // Use the returned URL directly
+    // Guardar la clave devuelta por el almacenamiento.
     $dbPath = $r2->uploadFile($file['tmp_name'], $filename, $mime);
 
-    // Update DB with the full URL
+    // Actualizar la referencia de la foto en la base de datos.
+    $db->beginTransaction();
     $updateQuery = "UPDATE detalles_conductor SET 
                     foto_vehiculo = :foto_vehiculo,
                     actualizado_en = NOW()
@@ -74,18 +75,22 @@ try {
     $updateStmt->execute();
     
     if ($updateStmt->rowCount() === 0) {
-        // Try inserting if not exists (edge case)
-        // Usually update_vehicle runs first, but just in case
+        // Crear el registro si aún no se guardaron los datos del vehículo.
         $insertQuery = "INSERT INTO detalles_conductor (usuario_id, foto_vehiculo, creado_en) VALUES (:uid, :foto, NOW())";
         $insertStmt = $db->prepare($insertQuery);
         $insertStmt->bindParam(':uid', $conductor_id);
         $insertStmt->bindParam(':foto', $dbPath);
         $insertStmt->execute();
     }
+    ConductorWriteAccess::resetApproval($db, $conductor_id);
+    $db->commit();
 
     echo json_encode(['success' => true, 'message' => 'Foto subida exitosamente', 'path' => $dbPath]);
 
 } catch (Exception $e) {
+    if (isset($db) && $db->inTransaction()) {
+        $db->rollBack();
+    }
     http_response_code(500);
     echo json_encode(['success' => false, 'message' => $e instanceof PDOException ? 'No pudimos completar la operación.' : $e->getMessage()]);
 }

@@ -27,7 +27,7 @@ try {
     $database = new Database();
     $db = $database->getConnection();
 
-    // Get JSON input
+    // Leer los datos JSON.
     $input = json_decode(file_get_contents('php://input'), true);
     
     if (!$input) {
@@ -42,7 +42,7 @@ try {
 
     ConductorWriteAccess::requireOwner($db, $input['conductor_id'] ?? null);
 
-    // Verify conductor exists
+    // Verificar que el conductor exista.
     $checkQuery = "SELECT id FROM usuarios WHERE id = :conductor_id";
     $checkStmt = $db->prepare($checkQuery);
     $checkStmt->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
@@ -52,7 +52,7 @@ try {
         throw new Exception('Conductor no encontrado');
     }
 
-    // Extract license data
+    // Extraer los datos de la licencia.
     $licencia_numero = isset($input['licencia_conduccion']) ? $input['licencia_conduccion'] : '';
     $licencia_expedicion = isset($input['licencia_expedicion']) ? date('Y-m-d', strtotime($input['licencia_expedicion'])) : null;
     $licencia_vencimiento = isset($input['licencia_vencimiento']) ? date('Y-m-d', strtotime($input['licencia_vencimiento'])) : null;
@@ -68,14 +68,18 @@ try {
 
     $db->beginTransaction();
 
-    // Check if detalles_conductor exists
+    // Comprobar si existen los detalles del conductor.
     $checkDetallesQuery = "SELECT id FROM detalles_conductor WHERE usuario_id = :usuario_id";
     $checkDetallesStmt = $db->prepare($checkDetallesQuery);
     $checkDetallesStmt->bindParam(':usuario_id', $conductor_id, PDO::PARAM_INT);
     $checkDetallesStmt->execute();
 
     if ($checkDetallesStmt->rowCount() > 0) {
-        // Update existing record
+        ConductorWriteAccess::resetApprovalIfChanged($db, $conductor_id, [
+            'licencia_conduccion' => $licencia_numero, 'licencia_expedicion' => $licencia_expedicion,
+            'licencia_vencimiento' => $licencia_vencimiento, 'licencia_categoria' => $licencia_categoria,
+        ]);
+        // Actualizar el registro existente.
         $updateQuery = "UPDATE detalles_conductor SET 
                         licencia_conduccion = :licencia_numero,
                         licencia_expedicion = :licencia_expedicion,
@@ -92,7 +96,7 @@ try {
         $updateStmt->bindParam(':usuario_id', $conductor_id, PDO::PARAM_INT);
         $updateStmt->execute();
     } else {
-        // Insert new record with default values for required fields
+        // Crear el registro con valores iniciales para los campos obligatorios.
         $insertQuery = "INSERT INTO detalles_conductor (
             usuario_id, 
             licencia_conduccion, 

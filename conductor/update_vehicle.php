@@ -57,7 +57,7 @@ try {
     $database = new Database();
     $db = $database->getConnection();
 
-    // Get JSON input
+    // Leer los datos JSON.
     $input = json_decode(file_get_contents('php://input'), true);
     
     if (!$input) {
@@ -72,7 +72,7 @@ try {
 
     ConductorWriteAccess::requireOwner($db, $input['conductor_id'] ?? null);
 
-    // Verify conductor exists
+    // Verificar que el conductor exista.
     $checkQuery = "SELECT id, empresa_id FROM usuarios WHERE id = :conductor_id";
     $checkStmt = $db->prepare($checkQuery);
     $checkStmt->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
@@ -84,7 +84,7 @@ try {
 
     $currentUser = $checkStmt->fetch(PDO::FETCH_ASSOC);
 
-    // Extract vehicle data
+    // Extraer los datos del vehículo.
     $vehiculo_tipo = normalizeConductorVehicleType($input['vehiculo_tipo'] ?? 'moto');
     $vehiculo_marca = isset($input['vehiculo_marca']) ? $input['vehiculo_marca'] : null;
     $vehiculo_modelo = isset($input['vehiculo_modelo']) ? $input['vehiculo_modelo'] : null;
@@ -92,16 +92,16 @@ try {
     $vehiculo_color = isset($input['vehiculo_color']) ? $input['vehiculo_color'] : null;
     $vehiculo_placa = isset($input['vehiculo_placa']) ? strtoupper($input['vehiculo_placa']) : '';
     
-    // Insurance data - REMOVED as per requirement
+    // Datos del seguro retirados del registro.
     // $aseguradora = isset($input['aseguradora']) ? $input['aseguradora'] : null;
     // $numero_poliza_seguro = isset($input['numero_poliza_seguro']) ? $input['numero_poliza_seguro'] : null;
     // $vencimiento_seguro = isset($input['vencimiento_seguro']) ? date('Y-m-d', strtotime($input['vencimiento_seguro'])) : null;
     
-    // SOAT data
+    // Datos del SOAT.
     $soat_numero = isset($input['soat_numero']) ? $input['soat_numero'] : null;
     $soat_vencimiento = isset($input['soat_vencimiento']) ? date('Y-m-d', strtotime($input['soat_vencimiento'])) : null;
     
-    // Tecnomecanica data
+    // Datos de la revisión tecnomecánica.
     $tecnomecanica_numero = isset($input['tecnomecanica_numero']) ? $input['tecnomecanica_numero'] : null;
     $tecnomecanica_vencimiento = isset($input['tecnomecanica_vencimiento']) ? date('Y-m-d', strtotime($input['tecnomecanica_vencimiento'])) : null;
     
@@ -114,14 +114,23 @@ try {
 
     $db->beginTransaction();
 
-    // Check if detalles_conductor exists
+    // Comprobar si existen los detalles del conductor.
     $checkDetallesQuery = "SELECT id FROM detalles_conductor WHERE usuario_id = :usuario_id";
     $checkDetallesStmt = $db->prepare($checkDetallesQuery);
     $checkDetallesStmt->bindParam(':usuario_id', $conductor_id, PDO::PARAM_INT);
     $checkDetallesStmt->execute();
 
     if ($checkDetallesStmt->rowCount() > 0) {
-        // Update existing record
+        ConductorWriteAccess::resetApprovalIfChanged($db, $conductor_id, [
+            'vehiculo_tipo' => $vehiculo_tipo, 'vehiculo_marca' => $vehiculo_marca,
+            'vehiculo_modelo' => $vehiculo_modelo, 'vehiculo_anio' => $vehiculo_anio,
+            'vehiculo_color' => $vehiculo_color, 'vehiculo_placa' => $vehiculo_placa,
+            'soat_numero' => $soat_numero, 'soat_vencimiento' => $soat_vencimiento,
+            'tecnomecanica_numero' => $tecnomecanica_numero,
+            'tecnomecanica_vencimiento' => $tecnomecanica_vencimiento,
+            'tarjeta_propiedad_numero' => $tarjeta_propiedad_numero,
+        ]);
+        // Actualizar el registro existente.
         $updateQuery = "UPDATE detalles_conductor SET 
                         vehiculo_tipo = :vehiculo_tipo,
                         vehiculo_marca = :vehiculo_marca,
@@ -152,7 +161,7 @@ try {
         $updateStmt->bindParam(':usuario_id', $conductor_id, PDO::PARAM_INT);
         $updateStmt->execute();
     } else {
-        // Insert new record with default values for required fields
+        // Crear el registro con valores iniciales para los campos obligatorios.
         $insertQuery = "INSERT INTO detalles_conductor (
             usuario_id,
             licencia_conduccion,
@@ -173,7 +182,7 @@ try {
         ) VALUES (
             :usuario_id,
             'PENDIENTE',
-            DATE_ADD(NOW(), INTERVAL 1 YEAR),
+            NOW() + INTERVAL '1 year',
             :vehiculo_tipo,
             :vehiculo_marca,
             :vehiculo_modelo,
@@ -208,7 +217,7 @@ try {
         $insertStmt->execute();
     }
 
-    // Update empresa_id in usuarios table - OBLIGATORIO para conductores
+    // Actualizar la empresa del conductor en la tabla de usuarios.
     if (array_key_exists('empresa_id', $input)) {
         $empresa_id = $input['empresa_id'];
         

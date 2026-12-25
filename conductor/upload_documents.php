@@ -1,6 +1,6 @@
 <?php
 /**
- * Upload de Documentos del Conductor
+ * Carga de documentos del conductor.
  * 
  * Soporta imágenes (jpg, jpeg, png, webp) y PDFs
  * Organiza archivos en Cloudflare R2:
@@ -91,7 +91,7 @@ try {
     $carpeta = $esImagen ? 'imagenes' : 'pdfs';
     
     // Construir ruta en R2: {carpeta}/documents/{conductor_id}/{tipo}_{timestamp}.{ext}
-    $timestamp = time();
+    $timestamp = (int)(microtime(true) * 1000000);
     $filename = "{$carpeta}/documents/{$conductorId}/{$tipoDocumento}_{$timestamp}.{$extension}";
     
     // Subir a R2
@@ -127,7 +127,7 @@ try {
         $checkColumn = $db->query("SELECT column_name FROM information_schema.columns WHERE table_name = 'detalles_conductor' AND column_name = '{$columnTipo}'");
         $tieneColumnaTipo = $checkColumn->rowCount() > 0;
 
-        // Update details - actualizar URL y tipo de archivo si existe la columna
+        // Actualizar la referencia y el tipo de archivo cuando exista la columna.
         if ($tieneColumnaTipo) {
             $stmt = $db->prepare("UPDATE detalles_conductor SET $column = ?, $columnTipo = ?, actualizado_en = NOW() WHERE usuario_id = ?");
             $stmt->execute([$relativeUrl, $tipoArchivo, $conductorId]);
@@ -135,8 +135,12 @@ try {
             $stmt = $db->prepare("UPDATE detalles_conductor SET $column = ?, actualizado_en = NOW() WHERE usuario_id = ?");
             $stmt->execute([$relativeUrl, $conductorId]);
         }
+        if ($stmt->rowCount() !== 1) {
+            throw new RuntimeException('Guarda primero los datos del vehículo.');
+        }
+        ConductorWriteAccess::resetApproval($db, $conductorId);
 
-        // History - verificar si tiene columnas nuevas
+        // Comprobar las columnas disponibles en el historial.
         $checkHistorial = $db->query("SELECT column_name FROM information_schema.columns WHERE table_name = 'documentos_conductor_historial' AND column_name = 'tipo_archivo'");
         $historialTieneTipo = $checkHistorial->rowCount() > 0;
         

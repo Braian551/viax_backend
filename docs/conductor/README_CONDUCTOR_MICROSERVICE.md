@@ -551,3 +551,10 @@ la etapa de registro donde el usuario aún puede ser cliente. Al editar la misma
 empresa se conserva el estado de vinculación existente. Las zonas requieren una
 sesión de conductor. Al publicar, incorporar estas rutas a la lista autorizada
 del despliegue y recargar el mapa de Nginx según el procedimiento operativo.
+La cuadrícula admite radios de 0,5 a 20 km y zonas de 0,5 a 5 km, con un
+máximo de 64 intervalos por eje. La creación inicial del vehículo utiliza
+intervalos de PostgreSQL. Los logotipos locales se devuelven como claves de
+almacenamiento para que la aplicación construya la URL del proxy.
+Los cambios de datos del vehículo o licencia y las nuevas cargas de documentos
+reinician la verificación y desactivan la disponibilidad. Guardar datos idénticos
+conserva la aprobación existente.

@@ -28,8 +28,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../middleware/ConductorAccess.php';
-require_once '../config/app.php';
-require_once '../services/pricing_service.php';
+require_once __DIR__ . '/../config/app.php';
+require_once __DIR__ . '/../services/pricing_service.php';
 
 try {
     // Obtener parámetros
@@ -57,6 +57,18 @@ try {
     $database = new Database();
     $db = $database->getConnection();
     ConductorAccess::requireOwnId($db);
+
+    // Limitar la cuadrícula para evitar consultas y bucles de tamaño arbitrario.
+    if (!is_finite($searchRadiusKm) || !is_finite($zoneSize)
+        || $searchRadiusKm < 0.5 || $searchRadiusKm > 20
+        || $zoneSize < 0.5 || $zoneSize > 5
+        || (2 * $searchRadiusKm / $zoneSize) > 64
+        || ($centerLat !== null && (!is_finite($centerLat) || abs($centerLat) > 85))
+        || ($centerLng !== null && (!is_finite($centerLng) || abs($centerLng) > 180))) {
+        http_response_code(400);
+        echo json_encode(['success' => false, 'message' => 'Parámetros de zona inválidos.', 'zones' => []]);
+        exit();
+    }
     
     // Si no hay ubicación, usar una ubicación por defecto (Bogotá centro)
     if ($centerLat === null || $centerLng === null) {
@@ -74,7 +86,7 @@ try {
             $centerLat = floatval($avgResult['avg_lat']);
             $centerLng = floatval($avgResult['avg_lng']);
         } else {
-            // Bogotá como default
+    // Bogotá como ubicación predeterminada.
             $centerLat = 4.6097;
             $centerLng = -74.0817;
         }
@@ -91,7 +103,7 @@ try {
     $minLng = $centerLng - $lngDelta;
     $maxLng = $centerLng + $lngDelta;
     
-    // Calcular tamaño del grid
+    // Calcular el tamaño de la cuadrícula.
     $latStep = $zoneSize / 111.0;
     $lngStep = $zoneSize / (111.0 * cos(deg2rad($centerLat)));
     
@@ -140,7 +152,7 @@ try {
     $driversStmt->execute([$minLat, $maxLat, $minLng, $maxLng]);
     $availableDrivers = $driversStmt->fetchAll(PDO::FETCH_ASSOC);
     
-    // Crear grid de zonas y contar solicitudes/conductores en cada una
+    // Crear la cuadrícula y contar las solicitudes y los conductores por zona.
     $zones = [];
     $zoneId = 0;
     
@@ -285,7 +297,7 @@ function calculateDemandLevel($requests, $drivers) {
 
 /**
  * Generar zonas de demostración cuando no hay datos reales
- * Útil para testing y demos
+ * Útil para pruebas y demostraciones.
  */
 function generateDemoZones($centerLat, $centerLng, $zoneSize) {
     $demoZones = [];

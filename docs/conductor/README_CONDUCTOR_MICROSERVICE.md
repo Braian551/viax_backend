@@ -581,3 +581,7 @@ problema persiste.
 
 La opción `--once` ejecuta una revisión y termina. Puede crear avisos y enviar
 mensajes reales, por lo que debe usarse solo en un entorno autorizado.
+
+## Confirmación de llegada al punto de recogida
+
+`conductor/update_trip_status.php` requiere la sesión del conductor asignado. La aplicación envía el token de acceso y puede renovarlo si recibe una respuesta 401. Si la llegada ya estaba confirmada, el servidor responde correctamente sin cambiar la hora ni enviar otro aviso al pasajero.

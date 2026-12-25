@@ -5,7 +5,7 @@
  * Incluye:
  * - Manejo de concurrencia con bloqueos distribuidos
  * - Idempotencia para reintentos seguros
- * - Logging de sincronización para debugging
+ * - Registro de sincronización para depuración
  */
 header('Content-Type: application/json');
 $viaxOrigin = trim((string)($_SERVER['HTTP_ORIGIN'] ?? ''));
@@ -164,12 +164,25 @@ try {
         throw new Exception('No tienes permiso para actualizar esta solicitud');
     }
 
-    // Fallback legacy: si no hay fila en asignaciones, validar contra conductor_id de solicitud (si existe).
+    // Compatibilidad con registros anteriores: si no hay asignación, validar el conductor de la solicitud.
     if (!$asignacion && !empty($solicitud['conductor_id']) && (int)$solicitud['conductor_id'] !== (int)$conductor_id) {
         throw new Exception('No tienes permiso para actualizar esta solicitud');
     }
 
     $estadoActualCanonical = TripStateMachine::normalizeState((string)$solicitud['estado']);
+    // Un reintento de llegada ya confirmado no debe repetir avisos ni cambiar la hora.
+    if ($estadoActualCanonical === TripStateMachine::DRIVER_ARRIVED
+        && $nuevoEstadoCanonical === TripStateMachine::DRIVER_ARRIVED) {
+        $db->commit();
+        $concurrencyService->releaseLock('solicitud', (int) $solicitud_id);
+        echo json_encode([
+            'success' => true,
+            'message' => 'La llegada ya estaba confirmada.',
+            'nuevo_estado' => 'conductor_llego',
+            'nuevo_estado_canonico' => TripStateMachine::DRIVER_ARRIVED,
+        ]);
+        exit();
+    }
     if ($estadoActualCanonical !== $nuevoEstadoCanonical) {
         TripStateMachine::validateTransition($estadoActualCanonical, $nuevoEstadoCanonical);
     }
@@ -527,7 +540,7 @@ try {
                 }
             }
             
-            // Valores por defecto si no hay config (fallback)
+            // Valores predeterminados si no hay configuración
             $porcentajeComision = 15.0; // Default
             $configId = null;
             
@@ -539,7 +552,7 @@ try {
             $valorComision = $precioViaje * ($porcentajeComision / 100);
             $gananciaConductor = $precioViaje - $valorComision;
             
-            // Insertar tracking "dummy" para fines financieros
+            // Insertar un registro provisional de seguimiento para fines financieros
             $stmtInsert = $db->prepare("
                 INSERT INTO viaje_resumen_tracking (
                     solicitud_id,

@@ -102,10 +102,14 @@ try {
     $columns = $db->query("SELECT column_name FROM information_schema.columns
         WHERE table_schema = current_schema() AND table_name = 'documentos_conductor_historial'")
         ->fetchAll(PDO::FETCH_COLUMN);
-    if (array_diff(['conductor_id', 'tipo_documento', 'url_documento', 'activo'], $columns)) {
+    if (array_diff(['id', 'conductor_id', 'tipo_documento', 'url_documento', 'activo'], $columns)) {
         throw new DocumentUploadFailure('DOCUMENT_CONFIGURATION_REQUIRED',
             'El servicio de documentos requiere una actualización. Contacta a soporte.', 503);
     }
+    $historyIdColumn = $db->query("SELECT CASE WHEN column_default IS NOT NULL OR is_identity = 'YES'
+        THEN 1 ELSE 0 END FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'documentos_conductor_historial' AND column_name = 'id'");
+    $historyHasGeneratedId = (int)$historyIdColumn->fetchColumn() === 1;
     
     // Determinar si es imagen o PDF y carpeta correspondiente
     $esImagen = in_array($extension, ['jpg', 'jpeg', 'png', 'webp']);
@@ -165,6 +169,14 @@ try {
         }
         ConductorWriteAccess::resetApproval($db, $conductorId);
 
+        // Algunas instalaciones carecen de secuencia para el historial. Serializar
+        // la asignación del identificador evita duplicados entre cargas concurrentes.
+        $historyId = null;
+        if (!$historyHasGeneratedId) {
+            $db->exec('LOCK TABLE documentos_conductor_historial IN SHARE ROW EXCLUSIVE MODE');
+            $historyId = $db->query('SELECT COALESCE(MAX(id), 0) + 1 FROM documentos_conductor_historial')->fetchColumn();
+        }
+
         // Conservar solo un documento activo por tipo dentro de la misma transacción.
         $reemplazo = in_array('reemplazado_en', $columns, true) ? ', reemplazado_en = NOW()' : '';
         $stmt = $db->prepare("UPDATE documentos_conductor_historial SET activo = 0{$reemplazo}
@@ -176,6 +188,9 @@ try {
             'conductor_id' => $conductorId, 'tipo_documento' => $tipoDocumento,
             'url_documento' => $relativeUrl, 'activo' => 1,
         ];
+        if ($historyId !== null) {
+            $values['id'] = $historyId;
+        }
         foreach ([
             'tipo_archivo' => $tipoArchivo, 'nombre_archivo_original' => $file['name'],
             'tamanio_archivo' => $file['size'],

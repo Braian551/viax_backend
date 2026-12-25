@@ -544,6 +544,8 @@ La carga comprueba las columnas disponibles del historial y registra los campos
 opcionales presentes en el esquema. Al reemplazar un archivo, desactiva su
 entrada anterior en la misma transacción. Si faltan las columnas esenciales,
 responde con `DOCUMENT_CONFIGURATION_REQUIRED` antes de almacenar el archivo.
+Si el identificador del historial carece de valor predeterminado, la carga
+asigna el siguiente identificador bajo un bloqueo transaccional de la tabla.
 El perfil incluye el identificador de empresa dentro del vehículo para conservar
 la vinculación al editar sus documentos.
 

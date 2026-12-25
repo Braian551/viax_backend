@@ -21,6 +21,19 @@ $prefix = 'test:dispatch-pool:' . bin2hex(random_bytes(8));
 putenv('VIAX_TEST_POOL_PREFIX=' . $prefix);
 $queue = $prefix . ':queue';
 $fallback = $prefix . ':fallback';
+$retryId = random_int(1000000000, 1900000000);
+$retryKey = 'ride:' . $retryId . ':matching_experience';
+$redis->hSet($retryKey, 'started_at', time());
+SearchDispatchQueue::defer($redis, $retryId, 10, $queue, $fallback);
+if (SearchDispatchQueue::pop($redis, $prefix . ':inflight', $queue, $fallback) !== null) {
+    throw new RuntimeException('Se procesó una búsqueda antes de su próximo sondeo.');
+}
+$redis->hSet($retryKey, 'next_scan_at', 0);
+if (SearchDispatchQueue::pop($redis, $prefix . ':inflight', $queue, $fallback) !== $retryId
+    || $redis->rPop($prefix . ':inflight') !== (string)$retryId) {
+    throw new RuntimeException('No se recuperó la búsqueda aplazada.');
+}
+$redis->del($retryKey, $prefix . ':inflight');
 $inflight = 'dispatch:inflight:' . (gethostname() ?: 'local');
 if ($redis->exists($inflight)) throw new RuntimeException('Redis de pruebas no está vacío.');
 $pool = new DispatchProcessPool($redis, $queue, $fallback, __FILE__, 2);

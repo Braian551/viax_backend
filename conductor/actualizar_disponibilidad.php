@@ -39,8 +39,23 @@ try {
 
     $conductor_id = TripAccess::requireDriver($db, $input);
     $disponible = (int)$input['disponible'];
+    if ((isset($input['latitud']) && !is_numeric($input['latitud']))
+        || (isset($input['longitud']) && !is_numeric($input['longitud']))) {
+        http_response_code(422);
+        echo json_encode(['success' => false, 'message' => 'Ubicación inválida']);
+        exit();
+    }
     $latitud = isset($input['latitud']) ? floatval($input['latitud']) : null;
     $longitud = isset($input['longitud']) ? floatval($input['longitud']) : null;
+    $hasLocation = $latitud !== null && $longitud !== null
+        && is_finite($latitud) && is_finite($longitud)
+        && abs($latitud) <= 90 && abs($longitud) <= 180
+        && !($latitud == 0.0 && $longitud == 0.0);
+    if (($latitud !== null || $longitud !== null) && !$hasLocation) {
+        http_response_code(422);
+        echo json_encode(['success' => false, 'message' => 'Ubicación inválida']);
+        exit();
+    }
 
     if ($conductor_id <= 0) {
         throw new Exception('ID de conductor inválido');
@@ -72,8 +87,8 @@ try {
         $query = "UPDATE detalles_conductor 
                   SET disponible = :disponible";
         
-        if ($latitud !== null && $longitud !== null) {
-            $query .= ", latitud_actual = :latitud, longitud_actual = :longitud";
+        if ($hasLocation) {
+            $query .= ", latitud_actual = :latitud, longitud_actual = :longitud, ultima_actualizacion = NOW()";
         }
         
         $query .= " WHERE usuario_id = :conductor_id";
@@ -91,6 +106,10 @@ try {
 
         // Mantener índices Redis sincronizados con la disponibilidad.
         if ($disponible === 1) {
+            // Publicar la posición antes de anunciar disponibilidad al despacho.
+            if ($hasLocation) {
+                DriverGeoService::upsertDriverLocation($conductor_id, $latitud, $longitud);
+            }
             DriverGeoService::setDriverState($conductor_id, 'available');
             DriverGeoService::touchDriverHeartbeat($conductor_id, 20);
         } else {

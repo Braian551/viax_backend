@@ -128,8 +128,7 @@ class RideMatchingService
     /** Confirma disponibilidad antes de ofrecer, incluso si falta el índice temporal. */
     public static function availableForDispatch(PDO $db, $redis, int $driverId, ?int $cityId): bool
     {
-        $state = $redis->get('driver:' . $driverId . ':state');
-        if (is_string($state) && in_array(strtolower(trim($state)), ['offline', 'on_trip'], true)) {
+        if (!DriverGeoService::hasLiveAvailability($redis, $driverId)) {
             return false;
         }
         if (DriverGeoService::isDriverAvailable($redis, $driverId, $cityId)) {
@@ -245,7 +244,7 @@ class RideMatchingService
         }
 
         foreach ($ids as $id) {
-            if (!isset($metaById[$id])) {
+            if (!isset($metaById[$id]) || !DriverGeoService::hasLiveAvailability($redis, $id)) {
                 continue;
             }
 

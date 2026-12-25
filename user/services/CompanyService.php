@@ -510,16 +510,18 @@ class CompanyService {
     }
 
     private function getNearbyDriversByCompanies($empresaIds, $lat, $lon, $radioKm) {
-        if (empty($empresaIds)) return [];
+        $redis = Cache::redis();
+        if (empty($empresaIds) || !$redis) return [];
 
         $placeholders = implode(',', array_fill(0, count($empresaIds), '?'));
         
         // Complex query to aggregate driver stats
         $query = "
             SELECT 
+                u.id AS conductor_id,
                 u.empresa_id,
                 dc.vehiculo_tipo as tipo_vehiculo,
-                COUNT(*) as total_conductores,
+                1 AS total_conductores,
                 MIN(
                     6371 * acos(
                         cos(radians(?)) * cos(radians(dc.latitud_actual)) *
@@ -543,7 +545,7 @@ class CompanyService {
                 cos(radians(dc.longitud_actual) - radians(?)) +
                 sin(radians(?)) * sin(radians(dc.latitud_actual))
             )) <= ?
-            GROUP BY u.empresa_id, dc.vehiculo_tipo
+            GROUP BY u.id, u.empresa_id, dc.vehiculo_tipo
         ";
 
         $params = [$lat, $lon, $lat, ...$empresaIds, $lat, $lon, $lat, $radioKm];
@@ -553,10 +555,23 @@ class CompanyService {
 
         $index = [];
         foreach ($results as $row) {
+            if (!DriverGeoService::hasLiveAvailability($redis, (int)$row['conductor_id'])) {
+                continue;
+            }
             $tipoNormalizado = $this->normalizeVehicleType($row['tipo_vehiculo']);
             $key = $row['empresa_id'] . '_' . $tipoNormalizado;
-            $row['tipo_vehiculo'] = $tipoNormalizado;
-            $index[$key] = $row;
+            if (!isset($index[$key])) {
+                $index[$key] = [
+                    'empresa_id' => $row['empresa_id'],
+                    'tipo_vehiculo' => $tipoNormalizado,
+                    'total_conductores' => 0,
+                    'conductor_mas_cercano_km' => (float)$row['conductor_mas_cercano_km'],
+                ];
+            }
+            $index[$key]['total_conductores']++;
+            $index[$key]['conductor_mas_cercano_km'] = min(
+                $index[$key]['conductor_mas_cercano_km'], (float)$row['conductor_mas_cercano_km']
+            );
         }
         return $index;
     }

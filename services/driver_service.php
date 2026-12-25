@@ -348,6 +348,20 @@ class DriverGeoService
         return $redis->sIsMember(self::AVAILABLE_KEY, (string)$driverId);
     }
 
+    /** La presencia vigente distingue un conductor conectado de un registro antiguo. */
+    public static function hasLiveAvailability($redis, int $driverId): bool
+    {
+        if (!$redis || $driverId <= 0) {
+            return false;
+        }
+        try {
+            return $redis->get('driver:' . $driverId . ':state') === 'available'
+                && self::hasLiveHeartbeat($redis, $driverId);
+        } catch (Throwable $e) {
+            return false;
+        }
+    }
+
     public static function touchDriverHeartbeat(int $driverId, int $ttlSec = self::HEARTBEAT_TTL_SEC): void
     {
         $redis = Cache::redis();

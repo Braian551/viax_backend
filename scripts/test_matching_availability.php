@@ -66,8 +66,14 @@ checkMatching(str_contains($db->query, 'dc.disponible = 1') && str_contains($db-
 checkMatching(str_contains($db->query, 'ultima_actualizacion') && str_contains($db->query, 'estado_verificacion'), 'Comprueba vigencia y documentos');
 
 $redis = new class {
-    public function get(string $key): false { return false; }
+    public function get(string $key): string { return 'available'; }
+    public function exists(string $key): bool { return str_starts_with($key, 'driver:heartbeat:'); }
     public function sIsMember(string $key, string $member): bool { return false; }
 };
 checkMatching(RideMatchingService::availableForDispatch($db, $redis, 1, null), 'Recupera disponibilidad reciente sin índice');
+$staleRedis = new class {
+    public function get(string $key): string { return 'available'; }
+    public function exists(string $key): bool { return false; }
+};
+checkMatching(!RideMatchingService::availableForDispatch($db, $staleRedis, 1, null), 'No ofrece a una presencia vencida');
 echo "Reglas de tipo y disponibilidad verificadas.\n";

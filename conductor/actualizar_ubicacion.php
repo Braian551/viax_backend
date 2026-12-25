@@ -373,8 +373,13 @@ try {
         $heading,
         $timestampSec
     );
-    DriverGeoService::touchDriverHeartbeat($conductorId, 20);
-    DriverGeoService::setDriverState($conductorId, 'available');
+    // La ubicación de un viaje activo no habilita al conductor para otra oferta.
+    $availability = $db->prepare('SELECT disponible FROM detalles_conductor WHERE usuario_id = ?');
+    $availability->execute([$conductorId]);
+    if ((int)$availability->fetchColumn() === 1) {
+        DriverGeoService::touchDriverHeartbeat($conductorId, 20);
+        DriverGeoService::setDriverState($conductorId, 'available');
+    }
 
     // Persistencia periódica en BD para descargar I/O.
     $persistirBd = shouldPersistToDatabase($conductorId);

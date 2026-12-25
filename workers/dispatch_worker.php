@@ -866,7 +866,6 @@ while (true) {
         $searchLatencyTotalMs = 0;
         $searchAttempts = 0;
         $nextStateCheck = 0;
-        $lastEmptySearchLogAt = 0;
 
         // Reabrir estados recuperables recientes sin romper asignaciones existentes.
         $estadoRide = strtolower(trim((string)($ride['estado'] ?? '')));
@@ -906,7 +905,11 @@ while (true) {
             $redis->incr('metrics:driver_search_sla_breach');
         }
 
-        $phase = empty($rankedAll) ? 'searching' : 'candidates_found';
+        $previousRadius = $redis->hGet('ride:' . $requestId . ':matching_experience', 'radius_km');
+        $phase = $rankedAll ? 'candidates_found' : (
+            $previousRadius === false ? 'searching' :
+            ($searchRadiusKm > (float)$previousRadius ? 'expanding_search' : 'limited_availability')
+        );
         if (SearchMatchingExperience::search(
             $redis, $requestId, $searchRadiusKm, SEARCH_RADIUS_MAX_KM, count($rankedAll), $phase
         )) {
@@ -924,7 +927,7 @@ while (true) {
         $redis->setex('ride:' . $requestId . ':drivers_queue', 600, $driversQueuePayload);
         $redis->expire('trip:offered_drivers:' . $requestId, 600);
 
-        $previousLifecycle = null;
+        $previousLifecycle = $redis->hGet('ride:' . $requestId . ':matching_experience', 'lifecycle_phase') ?: null;
         while (!$accepted && time() < $dispatchDeadline) {
             expireSearchesPeriodically($db, $redis);
             if (time() >= $nextStateCheck) {
@@ -952,9 +955,8 @@ while (true) {
                 if ($lifecycle !== $previousLifecycle) {
                     publishMatchingExperience($requestId, $ride, 'authorization_required');
                 }
-                $previousLifecycle = $lifecycle;
-                sleep(2);
-                continue;
+                SearchDispatchQueue::defer($redis, $requestId, 2, DISPATCH_QUEUE_KEY, DISPATCH_QUEUE_FALLBACK);
+                continue 2;
             }
             $previousLifecycle = $lifecycle;
             $ignoreRejectedDrivers = false;
@@ -985,16 +987,16 @@ while (true) {
                 setSearchRadiusCache($redis, $requestId, $searchRadiusKm, SEARCH_RADIUS_MAX_KM, 180);
                 $offerCursor = 0;
                 if (empty($rankedAll)) {
-                    if (time() - $lastEmptySearchLogAt >= 30) {
+                    if ($redis->set('ride:' . $requestId . ':empty_search_log', '1', ['NX', 'EX' => 30])) {
                         writeDispatchLog([
                             'trip_id' => $requestId,
                             'result' => 'no_eligible_drivers',
                             'vehicle_type' => $ride['tipo_vehiculo'] ?? null,
                             'radius_km' => $searchRadiusKm,
                         ]);
-                        $lastEmptySearchLogAt = time();
                     }
-                    $phase = $expanded ? 'expanding_search' : 'limited_availability';
+                    $phase = $expanded || $phase === 'expanding_search'
+                        ? 'expanding_search' : 'limited_availability';
                     if (SearchMatchingExperience::search(
                         $redis, $requestId, $searchRadiusKm, SEARCH_RADIUS_MAX_KM, 0, $phase
                     )) {
@@ -1003,8 +1005,9 @@ while (true) {
                     setMatchingStatus($redis, $requestId, $expanded ? 'expanding_search' : 'searching', 120);
                     setUiMessage($redis, $requestId, $expanded
                         ? 'Buscando en una zona más amplia' : 'Seguimos buscando conductores disponibles', 120);
-                    usleep(2000000);
-                    continue;
+                    // Una búsqueda sin candidatos no ocupa un proceso durante toda su vigencia.
+                    SearchDispatchQueue::defer($redis, $requestId, 2, DISPATCH_QUEUE_KEY, DISPATCH_QUEUE_FALLBACK);
+                    continue 2;
                 }
 
                 if (SearchMatchingExperience::search(

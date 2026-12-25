@@ -33,6 +33,23 @@ return 1
 LUA, ['ride:' . $id . ':matching_experience'], 1);
     }
 
+    /** Devuelve una búsqueda sin oferta a la cola para liberar el proceso. */
+    public static function defer(
+        $redis, int $id, int $delaySeconds, string $primary, string $fallback
+    ): void {
+        $redis->eval(<<<'LUA'
+local now = tonumber(redis.call('TIME')[1])
+local key = KEYS[3]
+redis.call('HSET', key, 'next_scan_at', now + tonumber(ARGV[2]), 'queue_state', 'queued')
+redis.call('HINCRBY', key, 'version', 1)
+redis.call('LREM', KEYS[1], 0, ARGV[1])
+redis.call('LREM', KEYS[2], 0, ARGV[1])
+redis.call('LPUSH', KEYS[1], ARGV[1])
+return 1
+LUA, [$primary, $fallback, 'ride:' . $id . ':matching_experience',
+            (string)$id, (string)max(1, $delaySeconds)], 3);
+    }
+
     /** Extrae de ambas colas compatibles y evita duplicar la misma solicitud. */
     public static function pop(
         $redis,
@@ -50,13 +67,17 @@ for _, queue in ipairs({KEYS[1], KEYS[2]}) do
         local id = entries[i]
         if not string.match(id, '^%d+$') then
             redis.call('LREM', queue, 1, id)
-        elseif redis.call('EXISTS', 'lock:ride:' .. id) == 0 then
+        elseif redis.call('EXISTS', 'lock:ride:' .. id) == 0
+            and (ARGV[2] ~= '1' or not redis.call('LPOS', KEYS[4], id)) then
             local key = 'ride:' .. id .. ':matching_experience'
             local start = tonumber(redis.call('HGET', key, 'started_at'))
-            if start and now - start >= tonumber(ARGV[1]) then
-                if not oldest or start < oldest then aged, oldest = id, start end
-            elseif not normal then
-                normal = id
+            local nextScan = tonumber(redis.call('HGET', key, 'next_scan_at') or '0')
+            if nextScan <= now then
+                if start and now - start >= tonumber(ARGV[1]) then
+                    if not oldest or start < oldest then aged, oldest = id, start end
+                elseif not normal then
+                    normal = id
+                end
             end
         end
     end
@@ -76,6 +97,7 @@ else
 end
 local key = 'ride:' .. selected .. ':matching_experience'
 if redis.call('HEXISTS', key, 'started_at') == 1 and redis.call('EXISTS', 'lock:ride:' .. selected) == 0 then
+    redis.call('HDEL', key, 'next_scan_at')
     redis.call('HSET', key, 'queue_state', 'processing', 'priority_level', priority and 1 or 0)
     redis.call('HINCRBY', key, 'version', 1)
 end

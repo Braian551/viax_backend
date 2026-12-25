@@ -64,3 +64,15 @@ El registro del trabajador incluye búsquedas sin conductores elegibles cada
 30 segundos como máximo. `scripts/test_matching_availability.php` comprueba
 alias, filtros y recuperación con datos simulados, sin conectarse a una base
 de datos.
+
+La cotización y el despacho requieren estado disponible y una señal de presencia
+vigente en Redis. Al conectarse, el servidor publica la ubicación recibida antes
+de anunciar la disponibilidad. Las ubicaciones de viajes activos no habilitan
+nuevas ofertas. Un registro persistido reciente sin presencia vigente no cuenta
+como conductor conectado.
+
+Las búsquedas sin candidatos liberan el proceso y vuelven a la cola con un
+intervalo de dos segundos. Conservan su inicio, radio y autorización. El
+supervisor puede atender otras solicitudes mientras espera. La prueba de
+concurrencia incluye la recuperación de búsquedas aplazadas y requiere el Redis
+aislado indicado anteriormente.

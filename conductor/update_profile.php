@@ -7,9 +7,9 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
-require_once '../config/database.php';
+require_once __DIR__ . '/../middleware/ConductorWriteAccess.php';
 
 function normalizeConductorVehicleType($rawType): string
 {
@@ -56,7 +56,7 @@ try {
     $database = new Database();
     $db = $database->getConnection();
 
-    // Get JSON input
+    // Leer los datos JSON
     $input = json_decode(file_get_contents('php://input'), true);
     
     if (!$input) {
@@ -69,7 +69,9 @@ try {
         throw new Exception('ID de conductor inválido');
     }
 
-    // Verify conductor exists
+    ConductorWriteAccess::requireOwner($db, $conductor_id);
+
+    // Comprobar que el conductor existe
     $checkQuery = "SELECT id FROM usuarios WHERE id = :conductor_id AND tipo_usuario = 'conductor'";
     $checkStmt = $db->prepare($checkQuery);
     $checkStmt->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
@@ -81,7 +83,7 @@ try {
 
     $db->beginTransaction();
 
-    // Update detalles_conductor
+    // Actualizar detalles_conductor
     $updateFields = [];
     $params = [':usuario_id' => $conductor_id];
 
@@ -135,21 +137,31 @@ try {
         $params[':vencimiento_seguro'] = $input['vencimiento_seguro'];
     }
 
-    // Always update actualizado_en
+    // Actualizar siempre actualizado_en
     $updateFields[] = "actualizado_en = NOW()";
 
     if (empty($updateFields)) {
         throw new Exception('No hay datos para actualizar');
     }
 
-    // Check if detalles_conductor exists
+    // Comprobar si existe detalles_conductor
     $checkDetallesQuery = "SELECT id FROM detalles_conductor WHERE usuario_id = :usuario_id";
     $checkDetallesStmt = $db->prepare($checkDetallesQuery);
     $checkDetallesStmt->bindParam(':usuario_id', $conductor_id, PDO::PARAM_INT);
     $checkDetallesStmt->execute();
 
     if ($checkDetallesStmt->rowCount() > 0) {
-        // Update existing record
+        // Solo los cambios reales requieren una nueva revisión.
+        $verificationFields = [];
+        foreach ($params as $key => $value) {
+            if ($key !== ':usuario_id') {
+                $verificationFields[substr($key, 1)] = $value;
+            }
+        }
+        if ($verificationFields) {
+            ConductorWriteAccess::resetApprovalIfChanged($db, $conductor_id, $verificationFields);
+        }
+        // Actualizar el registro existente
         $updateQuery = "UPDATE detalles_conductor SET " . implode(", ", $updateFields) . " WHERE usuario_id = :usuario_id";
         $updateStmt = $db->prepare($updateQuery);
         
@@ -202,7 +214,7 @@ try {
         $insertStmt->execute();
     }
 
-    // Update user photo if provided
+    // Actualizar la foto si se proporcionó
     if (isset($input['foto_perfil'])) {
         $updateUserQuery = "UPDATE usuarios SET foto_perfil = :foto_perfil WHERE id = :id";
         $updateUserStmt = $db->prepare($updateUserQuery);
@@ -213,7 +225,7 @@ try {
 
     $db->commit();
 
-    // Return updated profile
+    // Devolver el perfil actualizado
     $profileQuery = "SELECT 
                         u.id,
                         u.nombre,

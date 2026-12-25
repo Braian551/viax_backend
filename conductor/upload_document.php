@@ -9,7 +9,7 @@ header("Content-Type: application/json; charset=UTF-8");
 header("Access-Control-Allow-Methods: POST");
 header("Access-Control-Allow-Headers: Content-Type, Authorization");
 
-require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../middleware/ConductorWriteAccess.php';
 require_once __DIR__ . '/../config/R2Service.php';
 
 $response = array();
@@ -21,14 +21,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $file = $_FILES['file'];
 
         try {
-            $extension = pathinfo($file["name"], PATHINFO_EXTENSION);
-            $filename = 'documents/' . $conductor_id . '/' . $tipo_documento . '_' . time() . '.' . $extension;
-            
-            $r2 = new R2Service();
-            $relativeUrl = $r2->uploadFile($file['tmp_name'], $filename, $file['type']);
-
             $database = new Database();
             $db = $database->getConnection();
+            $conductor_id = ConductorWriteAccess::requireOwner($db, $conductor_id);
+            $allowedTypes = ['licencia_conduccion', 'soat', 'tecnomecanica', 'tarjeta_propiedad', 'seguro_contractual'];
+            if (!in_array($tipo_documento, $allowedTypes, true) ||
+                $file['error'] !== UPLOAD_ERR_OK || !is_uploaded_file($file['tmp_name']) ||
+                $file['size'] > 10 * 1024 * 1024) {
+                throw new Exception('Documento inválido.');
+            }
+            $extension = strtolower(pathinfo($file["name"], PATHINFO_EXTENSION));
+            $allowedMime = ['jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png',
+                'webp' => 'image/webp', 'pdf' => 'application/pdf'];
+            if (!isset($allowedMime[$extension])) {
+                throw new Exception('Formato de documento no permitido.');
+            }
+            $mime = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
+            if ($allowedMime[$extension] !== $mime) {
+                throw new Exception('Contenido de documento no permitido.');
+            }
+            $filename = 'documents/' . $conductor_id . '/' . $tipo_documento . '_' . bin2hex(random_bytes(16)) . '.' . $extension;
+
+            $r2 = new R2Service();
+            $relativeUrl = $r2->uploadFile($file['tmp_name'], $filename, $mime);
+            $db->beginTransaction();
+            ConductorWriteAccess::resetApproval($db, $conductor_id);
 
             $query = "INSERT INTO documentos_verificacion (conductor_id, tipo_documento, ruta_archivo, estado) VALUES (:conductor_id, :tipo_documento, :ruta_archivo, 'pendiente')";
             $stmt = $db->prepare($query);
@@ -37,7 +54,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt->bindParam(":ruta_archivo", $relativeUrl);
             
             if ($stmt->execute()) {
-                // ACTUALIZAR TAMBIÉN LA TABLA PRINCIPAL (detalles_conductor)
+                // Actualizar también la tabla principal (detalles_conductor)
                 // Esto es crucial para que el admin vea la foto actual en el perfil
                 $columna_foto = '';
                 switch ($tipo_documento) {
@@ -82,14 +99,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $response['success'] = true;
                 $response['message'] = "Documento subido y perfil actualizado correctamente.";
                 $response['path'] = $relativeUrl;
+                $db->commit();
             } else {
+                $db->rollBack();
                 $response['success'] = false;
                 $response['message'] = "Error al guardar en base de datos.";
             }
 
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
+            if (isset($db) && $db->inTransaction()) {
+                $db->rollBack();
+            }
             $response['success'] = false;
-            $response['message'] = "Error R2/DB: " . $e->getMessage();
+            $response['message'] = 'No pudimos guardar el documento.';
         }
     } else {
         $response['success'] = false;

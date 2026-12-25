@@ -7,7 +7,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -19,6 +19,7 @@ require_once '../config/R2Service.php';
 require_once '../utils/NotificationHelper.php';
 require_once '../utils/Mailer.php';
 require_once '../utils/SensitiveDataCrypto.php';
+require_once __DIR__ . '/../middleware/ConductorWriteAccess.php';
 
 function hasColumn(PDO $db, string $table, string $column): bool
 {
@@ -48,32 +49,38 @@ try {
     $observaciones = trim($_POST['observaciones'] ?? '');
 
     if ($conductorId <= 0 || $monto <= 0) {
-        throw new Exception('Conductor y monto son requeridos');
+        throw new InvalidArgumentException('Conductor y monto son requeridos');
     }
 
     if (!isset($_FILES['comprobante'])) {
-        throw new Exception('Debes adjuntar un comprobante');
+        throw new InvalidArgumentException('Debes adjuntar un comprobante');
     }
 
     $file = $_FILES['comprobante'];
     if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
-        throw new Exception('Error al procesar archivo de comprobante');
+        throw new InvalidArgumentException('Error al procesar archivo de comprobante');
     }
 
     $database = new Database();
     $db = $database->getConnection();
+    ConductorWriteAccess::requireOwner($db, $conductorId);
+
+    // Serializa los reportes del mismo conductor para evitar envíos duplicados.
+    $db->beginTransaction();
+    $stmtLock = $db->prepare('SELECT id FROM usuarios WHERE id = :id FOR UPDATE');
+    $stmtLock->execute([':id' => $conductorId]);
 
     $stmtConductor = $db->prepare("SELECT id, nombre, apellido, email, empresa_id FROM usuarios WHERE id = :id AND tipo_usuario = 'conductor' LIMIT 1");
     $stmtConductor->execute([':id' => $conductorId]);
     $conductor = $stmtConductor->fetch(PDO::FETCH_ASSOC);
 
     if (!$conductor) {
-        throw new Exception('Conductor no encontrado');
+        throw new InvalidArgumentException('Conductor no encontrado');
     }
 
     $empresaId = intval($conductor['empresa_id'] ?? 0);
     if ($empresaId <= 0) {
-        throw new Exception('El conductor no está vinculado a empresa');
+        throw new InvalidArgumentException('El conductor no está vinculado a empresa');
     }
 
     $stmtConfig = $db->prepare("SELECT banco_nombre, tipo_cuenta, numero_cuenta FROM empresas_configuracion WHERE empresa_id = :empresa_id LIMIT 1");
@@ -83,7 +90,7 @@ try {
     $empresaNumeroCuentaPlano = decryptSensitiveData($config['numero_cuenta'] ?? null);
     $hasTransferAccount = !empty($config['banco_nombre']) && !empty($config['tipo_cuenta']) && !empty($empresaNumeroCuentaPlano);
     if (!$hasTransferAccount) {
-        throw new Exception('La empresa aún no ha configurado cuenta bancaria para transferencias');
+        throw new InvalidArgumentException('La empresa aún no ha configurado cuenta bancaria para transferencias');
     }
 
     $stmtPending = $db->prepare("SELECT id, estado FROM pagos_comision_reportes
@@ -93,7 +100,7 @@ try {
                                  LIMIT 1");
     $stmtPending->execute([':conductor_id' => $conductorId]);
     if ($stmtPending->fetch()) {
-        throw new Exception('Ya tienes un comprobante en revisión. Espera respuesta de la empresa.');
+        throw new InvalidArgumentException('Ya tienes un comprobante en revisión. Espera respuesta de la empresa.');
     }
 
     $completedStates = "'completada', 'completado', 'entregado', 'finalizada', 'finalizado'";
@@ -146,20 +153,16 @@ try {
     $deudaActual = max(0, $totalComision - $totalPagado);
 
     if ($deudaActual <= 0) {
-        throw new Exception('No tienes deuda pendiente por reportar en este ciclo.');
+        throw new InvalidArgumentException('No tienes deuda pendiente por reportar en este ciclo.');
     }
 
     if ($monto > $deudaActual) {
-        throw new Exception('El monto reportado supera la deuda actual del ciclo.');
+        throw new InvalidArgumentException('El monto reportado supera la deuda actual del ciclo.');
     }
-
-    $allowedImageExt = ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'jfif'];
-    $allowedPdfExt = ['pdf'];
 
     $originalName = $file['name'] ?? '';
     $ext = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
 
-    $browserMime = strtolower(trim($file['type'] ?? 'application/octet-stream'));
     $detectedMime = null;
     if (!empty($file['tmp_name']) && function_exists('finfo_open')) {
         $finfo = finfo_open(FILEINFO_MIME_TYPE);
@@ -183,30 +186,20 @@ try {
         return $mime;
     };
 
-    $browserMime = $normalizeMime($browserMime);
     $detectedMime = $normalizeMime($detectedMime);
-
-    $isImageByExt = in_array($ext, $allowedImageExt, true);
-    $isPdfByExt = in_array($ext, $allowedPdfExt, true);
-
-    $isImageByMime = str_starts_with($browserMime, 'image/') || str_starts_with((string) $detectedMime, 'image/');
-    $isPdfByMime = $browserMime === 'application/pdf' || $detectedMime === 'application/pdf';
-
-    if ((!$isImageByExt && !$isPdfByExt) && (!$isImageByMime && !$isPdfByMime)) {
-        throw new Exception('Formato no permitido. Usa JPG, JPEG, PNG, WEBP, HEIC, HEIF, JFIF o PDF');
+    $allowedMimes = [
+        'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'jfif' => 'image/jpeg',
+        'png' => 'image/png', 'webp' => 'image/webp',
+        'heic' => 'image/heic', 'heif' => 'image/heif', 'pdf' => 'application/pdf',
+    ];
+    if (!isset($allowedMimes[$ext]) || $allowedMimes[$ext] !== $detectedMime) {
+        throw new InvalidArgumentException('Formato no permitido. Usa JPG, JPEG, PNG, WEBP, HEIC, HEIF, JFIF o PDF');
     }
-
-    if (($isPdfByExt || $isPdfByMime) && !$isPdfByExt) {
-        $ext = 'pdf';
-    } elseif (($isImageByExt || $isImageByMime) && !$isImageByExt) {
-        $ext = 'jpg';
-    }
-
-    $mime = $isPdfByExt ? 'application/pdf' : ($detectedMime ?: ($isPdfByMime ? 'application/pdf' : 'image/jpeg'));
+    $mime = $detectedMime;
 
     $maxSize = 10 * 1024 * 1024;
     if (($file['size'] ?? 0) > $maxSize) {
-        throw new Exception('El archivo supera 10MB');
+        throw new InvalidArgumentException('El archivo supera 10MB');
     }
 
     if ($ext === '') {
@@ -214,10 +207,10 @@ try {
     }
 
     $filename = sprintf(
-        'payments/debt/%d/%d/comprobante_%d.%s',
+        'payments/debt/%d/%d/comprobante_%s.%s',
         $empresaId,
         $conductorId,
-        time(),
+        bin2hex(random_bytes(16)),
         $ext
     );
 
@@ -246,34 +239,40 @@ try {
     ]);
 
     $reportId = intval($stmtInsert->fetchColumn());
+    $db->commit();
 
-    $stmtCompanyUsers = $db->prepare("SELECT id FROM usuarios WHERE empresa_id = :empresa_id AND tipo_usuario = 'empresa'");
-    $stmtCompanyUsers->execute([':empresa_id' => $empresaId]);
-    $companyUsers = $stmtCompanyUsers->fetchAll(PDO::FETCH_COLUMN);
+    // El reporte ya está guardado aunque falle una notificación posterior.
+    try {
+        $stmtCompanyUsers = $db->prepare("SELECT id FROM usuarios WHERE empresa_id = :empresa_id AND tipo_usuario = 'empresa'");
+        $stmtCompanyUsers->execute([':empresa_id' => $empresaId]);
+        $companyUsers = $stmtCompanyUsers->fetchAll(PDO::FETCH_COLUMN);
 
-    foreach ($companyUsers as $companyUserId) {
-        NotificationHelper::crear(
-            intval($companyUserId),
-            'debt_payment_submitted',
-            'Nuevo comprobante de deuda',
-            trim(($conductor['nombre'] ?? '') . ' ' . ($conductor['apellido'] ?? '')) . ' envió un comprobante de pago de comisión.',
-            'pago_comision_reporte',
-            $reportId,
-            ['reporte_id' => $reportId, 'conductor_id' => $conductorId, 'monto' => $monto]
-        );
-    }
+        foreach ($companyUsers as $companyUserId) {
+            NotificationHelper::crear(
+                intval($companyUserId),
+                'debt_payment_submitted',
+                'Nuevo comprobante de deuda',
+                trim(($conductor['nombre'] ?? '') . ' ' . ($conductor['apellido'] ?? '')) . ' envió un comprobante de pago de comisión.',
+                'pago_comision_reporte',
+                $reportId,
+                ['reporte_id' => $reportId, 'conductor_id' => $conductorId, 'monto' => $monto]
+            );
+        }
 
-    $stmtEmpresa = $db->prepare("SELECT nombre, email FROM empresas_transporte WHERE id = :id LIMIT 1");
-    $stmtEmpresa->execute([':id' => $empresaId]);
-    $empresa = $stmtEmpresa->fetch(PDO::FETCH_ASSOC) ?: [];
+        $stmtEmpresa = $db->prepare("SELECT nombre, email FROM empresas_transporte WHERE id = :id LIMIT 1");
+        $stmtEmpresa->execute([':id' => $empresaId]);
+        $empresa = $stmtEmpresa->fetch(PDO::FETCH_ASSOC) ?: [];
 
-    if (!empty($empresa['email'])) {
-        Mailer::sendEmail(
-            $empresa['email'],
-            $empresa['nombre'] ?? 'Empresa',
-            'Nuevo comprobante de pago de comisión',
-            'Un conductor ha reportado un pago de comisión. Revisa y decide si apruebas el comprobante desde el panel de Comisiones.'
-        );
+        if (!empty($empresa['email'])) {
+            Mailer::sendEmail(
+                $empresa['email'],
+                $empresa['nombre'] ?? 'Empresa',
+                'Nuevo comprobante de pago de comisión',
+                'Un conductor ha reportado un pago de comisión. Revisa y decide si apruebas el comprobante desde el panel de Comisiones.'
+            );
+        }
+    } catch (Throwable $notificationError) {
+        error_log('No se pudo notificar el reporte de comisión.');
     }
 
     echo json_encode([
@@ -286,9 +285,12 @@ try {
         ],
     ]);
 } catch (Throwable $e) {
+    if (isset($db) && $db->inTransaction()) {
+        $db->rollBack();
+    }
     http_response_code(400);
     echo json_encode([
         'success' => false,
-        'message' => $e->getMessage(),
+        'message' => $e instanceof InvalidArgumentException ? $e->getMessage() : 'No pudimos completar la solicitud.',
     ]);
 }

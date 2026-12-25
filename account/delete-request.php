@@ -1,5 +1,5 @@
 <?php
-require_once __DIR__ . '/../config/config.php';
+require_once __DIR__ . '/../middleware/SessionAccess.php';
 require_once __DIR__ . '/../services/EmailService.php';
 
 function generateSecureCode(): string {
@@ -49,6 +49,10 @@ try {
 
     $database = new Database();
     $db = $database->getConnection();
+    $actor = SessionAccess::requireUser($db);
+    if ($userId !== (int) $actor['id']) {
+        sendJsonResponse(false, 'Acceso denegado.', [], 403, 'FORBIDDEN');
+    }
     ensureDeletionSchema($db);
 
     $userStmt = $db->prepare('SELECT id, email, nombre, tipo_usuario, status FROM usuarios WHERE id = ? AND LOWER(email) = ? LIMIT 1');

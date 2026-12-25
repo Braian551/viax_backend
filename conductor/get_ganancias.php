@@ -92,11 +92,12 @@ try {
 
     $conductor_id = ConductorAccess::requireOwnId($db);
     $todayBogota = (new DateTimeImmutable('now', new DateTimeZone('America/Bogota')))->format('Y-m-d');
+    // El histórico incluye todos los viajes completados hasta la fecha final.
+    $allHistory = ($_GET['periodo'] ?? '') === 'todos';
     $fecha_inicio = isset($_GET['fecha_inicio']) ? trim((string) $_GET['fecha_inicio']) : $todayBogota;
     $fecha_fin = isset($_GET['fecha_fin']) ? trim((string) $_GET['fecha_fin']) : $todayBogota;
 
-
-    $dateRange = buildBogotaRangeUtc($fecha_inicio, $fecha_fin);
+    $dateRange = buildBogotaRangeUtc($allHistory ? $fecha_fin : $fecha_inicio, $fecha_fin);
     $completedStates = "'completada', 'completado', 'entregado', 'finalizada', 'finalizado'";
     $hasCompletedAt = hasColumn($db, 'solicitudes_servicio', 'completed_at');
     $hasPrecioFijo = hasColumn($db, 'solicitudes_servicio', 'precio_fijo');
@@ -106,6 +107,7 @@ try {
         ? "COALESCE(s.completed_at, s.completado_en, s.solicitado_en, s.fecha_creacion)"
         : "COALESCE(s.completado_en, s.solicitado_en, s.fecha_creacion)";
     $tripDateBogotaExpr = "DATE(($tripDateExpr) - INTERVAL '5 hours')";
+    $startFilter = $allHistory ? '' : "AND $tripDateExpr >= :fecha_inicio_utc";
 
     $precioEstimadoMinimoExpr = $hasPrecioFijo
         ? "COALESCE(NULLIF(s.precio_fijo, 0), s.precio_estimado, 0)"
@@ -179,12 +181,14 @@ try {
     LEFT JOIN viaje_resumen_tracking vrt ON s.id = vrt.solicitud_id
     WHERE ac.conductor_id = :conductor_id
     AND LOWER(COALESCE(s.estado, '')) IN ($completedStates)
-    AND $tripDateExpr >= :fecha_inicio_utc
+    $startFilter
     AND $tripDateExpr < :fecha_fin_utc";
     
     $stmt_total = $db->prepare($query_total);
     $stmt_total->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
-    $stmt_total->bindParam(':fecha_inicio_utc', $dateRange['inicio_utc'], PDO::PARAM_STR);
+    if (!$allHistory) {
+        $stmt_total->bindParam(':fecha_inicio_utc', $dateRange['inicio_utc'], PDO::PARAM_STR);
+    }
     $stmt_total->bindParam(':fecha_fin_utc', $dateRange['fin_utc_exclusive'], PDO::PARAM_STR);
     $stmt_total->execute();
     $totales = $stmt_total->fetch(PDO::FETCH_ASSOC);
@@ -246,14 +250,16 @@ try {
     LEFT JOIN viaje_resumen_tracking vrt ON s.id = vrt.solicitud_id
     WHERE ac.conductor_id = :conductor_id
     AND LOWER(COALESCE(s.estado, '')) IN ($completedStates)
-    AND $tripDateExpr >= :fecha_inicio_utc
+    $startFilter
     AND $tripDateExpr < :fecha_fin_utc
     GROUP BY $tripDateBogotaExpr
     ORDER BY fecha DESC";
     
     $stmt_diario = $db->prepare($query_diario);
     $stmt_diario->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
-    $stmt_diario->bindParam(':fecha_inicio_utc', $dateRange['inicio_utc'], PDO::PARAM_STR);
+    if (!$allHistory) {
+        $stmt_diario->bindParam(':fecha_inicio_utc', $dateRange['inicio_utc'], PDO::PARAM_STR);
+    }
     $stmt_diario->bindParam(':fecha_fin_utc', $dateRange['fin_utc_exclusive'], PDO::PARAM_STR);
     $stmt_diario->execute();
     $ganancias_diarias = $stmt_diario->fetchAll(PDO::FETCH_ASSOC);
@@ -287,7 +293,9 @@ try {
             'desglose_diario' => $desglose
         ],
         'periodo' => [
-            'inicio' => $dateRange['inicio_local'],
+            'inicio' => $allHistory
+                ? ($ganancias_diarias ? $ganancias_diarias[array_key_last($ganancias_diarias)]['fecha'] : null)
+                : $dateRange['inicio_local'],
             'fin' => $dateRange['fin_local']
         ],
         'message' => 'Ganancias obtenidas exitosamente'

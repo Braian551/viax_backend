@@ -247,42 +247,19 @@ conductor_id (int, requerido): ID del conductor
 
 ### 8. Obtener Ganancias
 
-**GET** `/get_ganancias.php`
+**GET** `/conductor/get_ganancias.php`
 
-Obtiene las ganancias del conductor filtradas por período.
+Requiere una sesión del conductor. El identificador, si se envía, debe
+corresponder a esa sesión.
 
-**Parámetros Query:**
-```
-conductor_id (int, requerido): ID del conductor
-periodo (string, requerido): 'hoy', 'semana', 'mes', 'custom'
-fecha_inicio (string, opcional): Fecha inicio para período 'custom' (YYYY-MM-DD)
-fecha_fin (string, opcional): Fecha fin para período 'custom' (YYYY-MM-DD)
-```
+- `fecha_inicio` y `fecha_fin` aceptan fechas de calendario `YYYY-MM-DD`.
+  Ambas son opcionales y por defecto se usa el día actual en Bogotá.
+- `periodo=todos` consulta desde el primer viaje completado hasta `fecha_fin`
+  o el día actual. En este modo se ignora `fecha_inicio`.
 
-**Respuesta Exitosa (200):**
-```json
-{
-  "success": true,
-  "earnings": {
-    "periodo": "hoy",
-    "total": 125.50,
-    "cantidad_viajes": 8,
-    "promedio_por_viaje": 15.69,
-    "detalles": [
-      {
-        "viaje_id": 456,
-        "fecha": "2024-01-15 08:30:00",
-        "origen": "Cercado de Lima",
-        "destino": "Miraflores",
-        "monto": 18.50,
-        "propina": 2.00,
-        "total": 20.50
-      }
-      // ... más viajes
-    ]
-  }
-}
-```
+La respuesta incluye `ganancias` con el total, los viajes, la comisión y
+`desglose_diario` en orden descendente. `periodo.inicio` indica la primera
+fecha con registros en el histórico y es nulo si no hay viajes.
 
 ---
 

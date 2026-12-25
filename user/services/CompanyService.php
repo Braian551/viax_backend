@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../../services/DriverVerification.php';
 require_once __DIR__ . '/../../config/app.php';
 require_once __DIR__ . '/../../config/database.php';
 require_once __DIR__ . '/../../services/driver_service.php';
@@ -147,7 +148,7 @@ class CompanyService {
                   AND u.tipo_usuario = 'conductor'
                   AND u.es_activo = 1
                   AND dc.disponible = 1
-                  AND dc.estado_verificacion = 'aprobado'
+                  AND " . DriverVerification::sqlEligible('dc') . "
                   AND dc.latitud_actual IS NOT NULL
                   AND dc.longitud_actual IS NOT NULL
                   AND " . DriverGeoService::freshDriverWhereSql('dc', 'dll') . "
@@ -215,7 +216,7 @@ class CompanyService {
                       AND u.tipo_usuario = 'conductor'
                       AND u.es_activo = 1
                       AND dc.disponible = 1
-                      AND dc.estado_verificacion = 'aprobado'
+                      AND " . DriverVerification::sqlEligible('dc') . "
                       AND dc.latitud_actual IS NOT NULL
                       AND dc.longitud_actual IS NOT NULL
                       AND " . DriverGeoService::freshDriverWhereSql('dc', 'dll') . "
@@ -533,7 +534,7 @@ class CompanyService {
             AND u.es_activo = 1
             AND u.empresa_id IN ($placeholders)
             AND dc.disponible = 1
-            AND dc.estado_verificacion = 'aprobado'
+            AND " . DriverVerification::sqlEligible('dc') . "
             AND dc.latitud_actual IS NOT NULL
             AND dc.longitud_actual IS NOT NULL
             AND " . DriverGeoService::freshDriverWhereSql('dc', 'dll') . "

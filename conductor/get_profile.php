@@ -10,6 +10,7 @@ header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Accept');
 
 require_once __DIR__ . '/../middleware/ConductorAccess.php';
+require_once __DIR__ . '/../services/DriverVerification.php';
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -200,6 +201,21 @@ try {
     
     $profile['completion_percentage'] = $total_items > 0 ? round($completed_items / $total_items, 2) : 0;
     $profile['is_profile_complete'] = $license_complete && $vehicle_complete;
+
+    // La app recibe la misma evaluación utilizada al activar la disponibilidad.
+    $verification = DriverVerification::evaluate(DriverVerification::load($db, $conductor_id));
+    $profile['estado_operativo'] = $verification['estado_operativo'];
+    $profile['aprobado'] = $verification['puede_operar'] ? 1 : 0;
+    $profile['estado_verificacion'] = $verification['estado_operativo'] === 'incompleto'
+        ? 'pendiente' : $verification['estado_operativo'];
+    $profile['is_profile_complete'] = $verification['perfil_completo'];
+    $profile['documentos_pendientes'] = array_merge(
+        $verification['documentos_pendientes'],
+        array_map(fn ($label) => $label . ' (vencido)', $verification['documentos_vencidos'])
+    );
+    $profile['motivo_rechazo'] = $conductor['razon_rechazo'];
+    $profile['documentos_vencidos'] = $verification['documentos_vencidos'];
+    $profile['pending_tasks'] = array_merge($verification['documentos_pendientes'], $verification['documentos_vencidos']);
 
     echo json_encode([
         'success' => true,

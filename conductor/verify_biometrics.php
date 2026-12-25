@@ -15,9 +15,19 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header("Content-Type: application/json; charset=UTF-8");
-header("Access-Control-Allow-Methods: POST");
+header("Access-Control-Allow-Methods: POST, OPTIONS");
+header("Access-Control-Allow-Headers: Content-Type, Authorization, Accept");
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(200);
+    exit();
+}
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    http_response_code(405);
+    echo json_encode(['success' => false, 'message' => 'Método no permitido.']);
+    exit;
+}
 
-require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../middleware/ConductorWriteAccess.php';
 
 $database = new Database();
 $db = $database->getConnection();
@@ -60,6 +70,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 $conductor_id = $_POST['conductor_id'] ?? null;
+ConductorWriteAccess::requireOwner($db, $conductor_id);
 $tempFiles = [];
 
 if (!$conductor_id || !isset($_FILES['selfie'])) {
@@ -178,7 +189,7 @@ try {
                 plantilla_biometrica = :plantilla,
                 fecha_verificacion_biometrica = NOW(),
                 estado_aprobacion = 'pendiente',
-                estado_verificacion = 'pendiente',
+                estado_verificacion = 'pendiente', aprobado = 0, disponible = 0,
                 razon_rechazo = NULL
             WHERE usuario_id = :uid
         ");

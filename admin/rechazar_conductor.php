@@ -10,7 +10,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 header('Content-Type: application/json; charset=UTF-8');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
@@ -19,6 +19,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../middleware/SessionAccess.php';
 
 try {
     // Crear conexión PDO
@@ -50,17 +51,9 @@ try {
         throw new Exception('Debes proporcionar el motivo del rechazo');
     }
 
-    // Verificar que es admin
-    $stmt = $conn->prepare("SELECT tipo_usuario FROM usuarios WHERE id = ? AND tipo_usuario = 'administrador'");
-    $stmt->execute([$admin_id]);
-    
-    if ($stmt->rowCount() === 0) {
-        http_response_code(403);
-        echo json_encode([
-            'success' => false,
-            'message' => 'Acceso denegado. Solo administradores pueden rechazar conductores.'
-        ], JSON_UNESCAPED_UNICODE);
-        exit;
+    $admin = SessionAccess::requireAdmin($conn);
+    if ((int)$admin['id'] !== $admin_id) {
+        sendJsonResponse(false, 'Acceso denegado.', [], 403, 'FORBIDDEN');
     }
 
     // Verificar que el conductor existe
@@ -80,7 +73,7 @@ try {
             UPDATE detalles_conductor 
             SET estado_verificacion = 'rechazado',
                 estado_aprobacion = 'rechazado',
-                aprobado = 0,
+                aprobado = 0, disponible = 0,
                 razon_rechazo = ?,
                 fecha_ultima_verificacion = CURRENT_TIMESTAMP,
                 actualizado_en = CURRENT_TIMESTAMP
@@ -88,6 +81,7 @@ try {
         ");
         $stmt->execute([$motivo, $conductor_id]);
 
+        $conn->exec('SAVEPOINT audit_log');
         // Registrar en logs de auditoría (opcional)
         try {
             $accion = 'rechazar_conductor';
@@ -99,8 +93,11 @@ try {
             ");
             $stmt->execute([$admin_id, $accion, $conductor_id, $descripcion]);
         } catch (Exception $log_error) {
+            $conn->exec('ROLLBACK TO SAVEPOINT audit_log');
             error_log("Error al registrar log de auditoría: " . $log_error->getMessage());
         }
+
+        $conn->exec('RELEASE SAVEPOINT audit_log');
 
         // Confirmar transacción
         $conn->commit();

@@ -10,7 +10,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: GET, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 header('Content-Type: application/json; charset=UTF-8');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
@@ -19,6 +19,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../middleware/SessionAccess.php';
+require_once __DIR__ . '/../services/DriverVerification.php';
 
 try {
     // Usar PDO como el resto del backend
@@ -42,36 +44,26 @@ try {
         throw new Exception('ID de administrador inválido');
     }
 
-    // Verificar que es admin
-    $stmt = $db->prepare("SELECT tipo_usuario FROM usuarios WHERE id = :id AND tipo_usuario = 'administrador'");
-    $stmt->bindParam(':id', $admin_id, PDO::PARAM_INT);
-    $stmt->execute();
-
-    if ($stmt->rowCount() === 0) {
-        http_response_code(403);
-        echo json_encode([
-            'success' => false,
-            'message' => 'Acceso denegado. Solo administradores pueden ver documentos.'
-        ]);
-        exit;
+    $admin = SessionAccess::requireAdmin($db);
+    if ((int)$admin['id'] !== $admin_id) {
+        sendJsonResponse(false, 'Acceso denegado.', [], 403, 'FORBIDDEN');
     }
 
+    $stateSql = DriverVerification::sqlState('dc');
+    $verificationJoin = " CROSS JOIN LATERAL (SELECT $stateSql AS estado) ver ";
+
     // Query para contar estadísticas globales (sin filtros de página/estado)
-    $stats_sql = "SELECT 
-                    COUNT(*) as total,
-                    SUM(CASE WHEN dc.estado_verificacion IN ('pendiente', 'en_revision') OR dc.estado_verificacion IS NULL THEN 1 ELSE 0 END) as pendientes,
-                    SUM(CASE WHEN dc.estado_verificacion = 'en_revision' THEN 1 ELSE 0 END) as en_revision,
-                    SUM(CASE WHEN dc.estado_verificacion = 'aprobado' THEN 1 ELSE 0 END) as aprobados,
-                    SUM(CASE WHEN dc.estado_verificacion = 'rechazado' THEN 1 ELSE 0 END) as rechazados,
-                    SUM(CASE WHEN (
-                        (dc.licencia_vencimiento IS NOT NULL AND dc.licencia_vencimiento < CURRENT_DATE) OR
-                        (dc.soat_vencimiento IS NOT NULL AND dc.soat_vencimiento < CURRENT_DATE) OR
-                        (dc.tecnomecanica_vencimiento IS NOT NULL AND dc.tecnomecanica_vencimiento < CURRENT_DATE) OR
-                        (dc.vencimiento_seguro IS NOT NULL AND dc.vencimiento_seguro < CURRENT_DATE)
-                    ) THEN 1 ELSE 0 END) as con_documentos_vencidos
-                  FROM usuarios u 
-                  LEFT JOIN detalles_conductor dc ON u.id = dc.usuario_id 
-                  -- Incluir si es conductor OR si tiene detalles (solicitud en proceso aunque sea cliente)
+    $stats_sql = "SELECT COUNT(*) AS total,
+                    SUM(CASE WHEN ver.estado IN ('incompleto', 'pendiente', 'en_revision') THEN 1 ELSE 0 END) AS pendientes,
+                    SUM(CASE WHEN ver.estado = 'en_revision' THEN 1 ELSE 0 END) AS en_revision,
+                    SUM(CASE WHEN ver.estado = 'aprobado' THEN 1 ELSE 0 END) AS aprobados,
+                    SUM(CASE WHEN ver.estado = 'rechazado' THEN 1 ELSE 0 END) AS rechazados,
+                    SUM(CASE WHEN dc.licencia_vencimiento < CURRENT_DATE
+                        OR dc.soat_vencimiento < CURRENT_DATE
+                        OR dc.tecnomecanica_vencimiento < CURRENT_DATE THEN 1 ELSE 0 END) AS con_documentos_vencidos
+                  FROM usuarios u
+                  LEFT JOIN detalles_conductor dc ON u.id = dc.usuario_id
+                  $verificationJoin
                   WHERE u.tipo_usuario = 'conductor' OR dc.id IS NOT NULL";
     
     $stmt = $db->prepare($stats_sql);
@@ -99,13 +91,9 @@ try {
 
     if ($estado_verificacion !== null) {
         if ($estado_verificacion === 'pendiente') {
-            // "Pendientes" en el frontend ahora agrupa:
-            // 1. NULL (Sin registro en detalles)
-            // 2. 'pendiente' (Registrado pero sin subir)
-            // 3. 'en_revision' (Subió documentos y espera aprobación)
-            $where_clauses[] = "(dc.estado_verificacion IN ('pendiente', 'en_revision') OR dc.estado_verificacion IS NULL)";
+            $where_clauses[] = "ver.estado IN ('incompleto', 'pendiente', 'en_revision')";
         } else {
-            $where_clauses[] = "dc.estado_verificacion = :estado";
+            $where_clauses[] = "ver.estado = :estado";
             $params[':estado'] = $estado_verificacion;
         }
     }
@@ -117,6 +105,7 @@ try {
     $count_sql = "SELECT COUNT(*) as total 
                   FROM usuarios u
                   LEFT JOIN detalles_conductor dc ON u.id = dc.usuario_id
+                  $verificationJoin
                   WHERE $where_sql";
 
     $stmt = $db->prepare($count_sql);
@@ -141,6 +130,7 @@ try {
                 u.fecha_registro as usuario_creado_en
             FROM usuarios u
             LEFT JOIN detalles_conductor dc ON u.id = dc.usuario_id
+            $verificationJoin
             WHERE $where_sql
             ORDER BY 
                 CASE 
@@ -163,45 +153,12 @@ try {
     
     $conductores = [];
     while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
-        // Calcular documentos pendientes y verificados
-        $documentos_requeridos = [
-            'licencia_conduccion' => 'Número de licencia',
-            'licencia_vencimiento' => 'Vencimiento de licencia',
-            'vehiculo_placa' => 'Placa del vehículo',
-            'soat_numero' => 'Número SOAT',
-            'soat_vencimiento' => 'Vencimiento SOAT',
-            'tecnomecanica_numero' => 'Número Tecnomecánica',
-            'tecnomecanica_vencimiento' => 'Vencimiento Tecnomecánica',
-        ];
-
-        $pendientes = [];
-        $completos = 0;
-        foreach ($documentos_requeridos as $campo => $nombre) {
-            if (empty($row[$campo]) || $row[$campo] === null) {
-                $pendientes[] = $nombre;
-            } else {
-                $completos++;
-            }
-        }
-
-        // Verificar documentos vencidos
-        $documentos_vencidos = [];
-        $hoy = date('Y-m-d');
-        
-        if (!empty($row['licencia_vencimiento']) && $row['licencia_vencimiento'] < $hoy) {
-            $documentos_vencidos[] = 'Licencia de conducción';
-        }
-        if (!empty($row['soat_vencimiento']) && $row['soat_vencimiento'] < $hoy) {
-            $documentos_vencidos[] = 'SOAT';
-        }
-        if (!empty($row['tecnomecanica_vencimiento']) && $row['tecnomecanica_vencimiento'] < $hoy) {
-            $documentos_vencidos[] = 'Tecnomecánica';
-        }
-        if (!empty($row['vencimiento_seguro']) && $row['vencimiento_seguro'] < $hoy) {
-            $documentos_vencidos[] = 'Seguro';
-        }
-
-
+        $verification = DriverVerification::evaluate($row);
+        $pendientes = $verification['documentos_pendientes'];
+        $documentos_vencidos = $verification['documentos_vencidos'];
+        // La proporción se calcula sobre los campos exigidos por la misma evaluación.
+        $totalRequired = count(DriverVerification::requiredFields());
+        $completos = $totalRequired - count($pendientes);
 
         $conductores[] = [
             'id' => $row['id'] ?? null,
@@ -255,9 +212,10 @@ try {
             'tarjeta_propiedad_tipo_archivo' => $row['tarjeta_propiedad_tipo_archivo'] ?? 'imagen',
             
             // Estado de aprobación
-            'aprobado' => $row['aprobado'] ?? 0,
-            'estado_aprobacion' => $row['estado_aprobacion'] ?? 'pendiente',
-            'estado_verificacion' => $row['estado_verificacion'] ?? 'pendiente',
+            'aprobado' => $verification['puede_operar'] ? 1 : 0,
+            'estado_aprobacion' => $verification['puede_operar'] ? 'aprobado' : ($verification['estado_operativo'] === 'rechazado' ? 'rechazado' : 'pendiente'),
+            'estado_verificacion' => $verification['estado_operativo'] === 'incompleto' ? 'pendiente' : $verification['estado_operativo'],
+            'perfil_completo' => $verification['perfil_completo'],
             'fecha_ultima_verificacion' => $row['fecha_ultima_verificacion'],
             
             // Calificaciones (manejar nulls)
@@ -268,8 +226,8 @@ try {
             // Análisis de documentos
             'documentos_pendientes' => $pendientes,
             'documentos_completos' => $completos,
-            'total_documentos_requeridos' => count($documentos_requeridos),
-            'porcentaje_completitud' => round(($completos / count($documentos_requeridos)) * 100, 2),
+            'total_documentos_requeridos' => $totalRequired,
+            'porcentaje_completitud' => round(($completos / $totalRequired) * 100, 2),
             'documentos_vencidos' => $documentos_vencidos,
             'tiene_documentos_vencidos' => count($documentos_vencidos) > 0,
         ];

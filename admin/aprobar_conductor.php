@@ -10,7 +10,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 header('Content-Type: application/json; charset=UTF-8');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
@@ -20,6 +20,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../utils/NotificationHelper.php';
+require_once __DIR__ . '/../middleware/SessionAccess.php';
+require_once __DIR__ . '/../services/DriverVerification.php';
 
 try {
     // Crear conexión PDO
@@ -47,17 +49,9 @@ try {
         throw new Exception('ID de conductor inválido');
     }
 
-    // Verificar que es admin
-    $stmt = $conn->prepare("SELECT tipo_usuario FROM usuarios WHERE id = ? AND tipo_usuario = 'administrador'");
-    $stmt->execute([$admin_id]);
-
-    if ($stmt->rowCount() === 0) {
-        http_response_code(403);
-        echo json_encode([
-            'success' => false,
-            'message' => 'Acceso denegado. Solo administradores pueden aprobar conductores.'
-        ], JSON_UNESCAPED_UNICODE);
-        exit;
+    $admin = SessionAccess::requireAdmin($conn);
+    if ((int)$admin['id'] !== $admin_id) {
+        sendJsonResponse(false, 'Acceso denegado.', [], 403, 'FORBIDDEN');
     }
 
     // Verificar que el conductor existe
@@ -72,22 +66,28 @@ try {
     $conn->beginTransaction();
 
     try {
+        DriverVerification::requireComplete($conn, $conductor_id);
         // Actualizar estado del conductor
         $stmt = $conn->prepare("
             UPDATE detalles_conductor 
             SET estado_verificacion = 'aprobado',
                 estado_aprobacion = 'aprobado',
-                aprobado = 1,
+                aprobado = 1, razon_rechazo = NULL,
                 fecha_ultima_verificacion = CURRENT_TIMESTAMP,
                 actualizado_en = CURRENT_TIMESTAMP
             WHERE usuario_id = ?
         ");
         $stmt->execute([$conductor_id]);
 
-        // Actualizar usuario como verificado
-        $stmt = $conn->prepare("UPDATE usuarios SET es_verificado = 1 WHERE id = ?");
+        // El acceso al modo conductor requiere que el rol coincida con la aprobación.
+        $stmt = $conn->prepare("UPDATE usuarios SET es_verificado = 1, tipo_usuario = 'conductor'
+                                WHERE id = ? AND tipo_usuario IN ('cliente', 'conductor')");
         $stmt->execute([$conductor_id]);
+        if ($stmt->rowCount() !== 1) {
+            throw new DomainException('El usuario no puede ser aprobado como conductor.');
+        }
 
+        $conn->exec('SAVEPOINT audit_log');
         // Registrar en logs de auditoría (opcional, no debe bloquear la operación)
         try {
             $accion = 'aprobar_conductor';
@@ -102,9 +102,12 @@ try {
             ");
             $stmt->execute([$admin_id, $accion, $conductor_id, $descripcion]);
         } catch (Exception $log_error) {
+            $conn->exec('ROLLBACK TO SAVEPOINT audit_log');
             // No lanzar error si falla el log, solo registrar
             error_log("Error al registrar log de auditoría: " . $log_error->getMessage());
         }
+
+        $conn->exec('RELEASE SAVEPOINT audit_log');
 
         // Confirmar transacción
         $conn->commit();

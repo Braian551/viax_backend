@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../services/DriverVerification.php';
 /**
  * Endpoint: Buscar Conductores Cercanos Disponibles
  *
@@ -118,7 +119,7 @@ function enrichDriversByIds(PDO $db, array $redisCandidates, string $vehiculoTip
           AND u.tipo_usuario = 'conductor'
           AND u.es_activo = 1
           AND dc.disponible = 1
-          AND dc.estado_verificacion = 'aprobado'
+          AND " . DriverVerification::sqlEligible('dc') . "
           AND dc.vehiculo_tipo = ?
           AND " . DriverGeoService::freshDriverWhereSql('dc', 'dll') . "
     ";
@@ -229,7 +230,7 @@ function findNearbyFromDb(PDO $db, float $lat, float $lng, string $vehiculoTipoB
         WHERE u.tipo_usuario = 'conductor'
           AND u.es_activo = 1
           AND dc.disponible = 1
-          AND dc.estado_verificacion = 'aprobado'
+          AND " . DriverVerification::sqlEligible('dc') . "
           AND dc.vehiculo_tipo = ?
           AND dc.latitud_actual IS NOT NULL
           AND dc.longitud_actual IS NOT NULL

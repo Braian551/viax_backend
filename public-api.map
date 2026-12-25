@@ -99,8 +99,8 @@
 /api/empresa/settings.php company/panel_reads.php;
 /api/company/dashboard_stats company/panel_reads.php;
 /api/company/dashboard_stats.php company/panel_reads.php;
-/api/company/conductores_documentos company/panel_reads.php;
-/api/company/conductores_documentos.php company/panel_reads.php;
+/api/company/conductores_documentos company/conductores_documentos.php;
+/api/company/conductores_documentos.php company/conductores_documentos.php;
 /api/company/platform_debt_context company/panel_reads.php;
 /api/company/platform_debt_context.php company/panel_reads.php;
 /api/company/get_debtors company/panel_reads.php;
@@ -176,3 +176,14 @@
 ~^/api/conductor/tracking/get_tracking(?:\.php)?$ conductor/tracking/get_tracking.php;
 ~^/api/conductor/tracking/register_point(?:\.php)?$ conductor/tracking/register_point.php;
 ~^/api/conductor/tracking/register_points_batch(?:\.php)?$ conductor/tracking/register_points_batch.php;
+
+# Verificación de conductores y revisión administrativa.
+~^/api/conductor/get_verification_status(?:\.php)?$ conductor/get_verification_status.php;
+~^/api/conductor/get_info(?:\.php)?$ conductor/get_info.php;
+~^/api/conductor/submit_verification(?:\.php)?$ conductor/submit_verification.php;
+~^/api/conductor/update_profile(?:\.php)?$ conductor/update_profile.php;
+~^/api/conductor/upload_document(?:\.php)?$ conductor/upload_document.php;
+~^/api/conductor/verify_biometrics(?:\.php)?$ conductor/verify_biometrics.php;
+~^/api/admin/get_conductores_documentos(?:\.php)?$ admin/get_conductores_documentos.php;
+~^/api/admin/aprobar_conductor(?:\.php)?$ admin/aprobar_conductor.php;
+~^/api/admin/rechazar_conductor(?:\.php)?$ admin/rechazar_conductor.php;

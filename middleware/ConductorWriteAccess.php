@@ -17,7 +17,7 @@ final class ConductorWriteAccess
     }
 
     // Requiere una transacción abierta. Los nombres provienen del código, nunca de la solicitud.
-    public static function resetApprovalIfChanged(PDO $db, int $id, array $fields): void
+    public static function resetApprovalIfChanged(PDO $db, int $id, array $fields): bool
     {
         $allowed = [
             'licencia_conduccion', 'licencia_expedicion', 'licencia_vencimiento', 'licencia_categoria',
@@ -36,7 +36,9 @@ final class ConductorWriteAccess
         $stmt->execute([...array_values($fields), $id]);
         if ((int)$stmt->fetchColumn() === 1) {
             self::resetApproval($db, $id);
+            return true;
         }
+        return false;
     }
 
     public static function resetApproval(PDO $db, int $id): void
@@ -46,7 +48,7 @@ final class ConductorWriteAccess
         }
         $stmt = $db->prepare(
             "UPDATE detalles_conductor SET estado_verificacion = 'pendiente',
-             estado_aprobacion = 'pendiente', aprobado = 0, disponible = 0
+             estado_aprobacion = 'pendiente', aprobado = 0, disponible = 0, razon_rechazo = NULL
              WHERE usuario_id = ?"
         );
         $stmt->execute([$id]);

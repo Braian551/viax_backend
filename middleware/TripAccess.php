@@ -1,6 +1,7 @@
 <?php
 
 require_once __DIR__ . '/ConductorAccess.php';
+require_once __DIR__ . '/../services/DriverVerification.php';
 
 final class TripAccess
 {
@@ -17,23 +18,21 @@ final class TripAccess
 
     public static function requireDriverEnabled(PDO $db, int $driverId, bool $mustBeAvailable = false): void
     {
-        $stmt = $db->prepare(<<<'SQL'
-            SELECT
-                CASE WHEN aprobado = 1 THEN 1 ELSE 0 END AS aprobado,
-                LOWER(COALESCE(estado_verificacion, '')) AS estado_verificacion,
-                CASE WHEN disponible = 1 THEN 1 ELSE 0 END AS disponible
-            FROM detalles_conductor
-            WHERE usuario_id = :driver_id
-            LIMIT 1
-        SQL);
-        $stmt->execute([':driver_id' => $driverId]);
-        $driver = $stmt->fetch(PDO::FETCH_ASSOC);
-
-        if (!$driver || (int)$driver['aprobado'] !== 1 || $driver['estado_verificacion'] !== 'aprobado') {
-            sendJsonResponse(false, 'Tu cuenta de conductor aún no está aprobada.', [], 403, 'DRIVER_NOT_APPROVED');
+        $driver = DriverVerification::load($db, $driverId);
+        $verification = DriverVerification::evaluate($driver);
+        if (!$verification['perfil_completo']) {
+            sendJsonResponse(
+                false,
+                'Completa o actualiza los datos y documentos de tu perfil.',
+                $verification,
+                409,
+                'DRIVER_PROFILE_INCOMPLETE'
+            );
         }
-
-        if ($mustBeAvailable && (int)$driver['disponible'] !== 1) {
+        if (!$verification['puede_operar']) {
+            sendJsonResponse(false, 'Tu perfil está pendiente de aprobación.', $verification, 403, 'DRIVER_NOT_APPROVED');
+        }
+        if ($mustBeAvailable && (int)($driver['disponible'] ?? 0) !== 1) {
             sendJsonResponse(false, 'Activa tu disponibilidad para recibir solicitudes.', [], 409, 'DRIVER_NOT_AVAILABLE');
         }
     }

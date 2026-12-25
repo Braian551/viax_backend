@@ -7,9 +7,10 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
-require_once '../config/database.php';
+require_once __DIR__ . '/../middleware/ConductorAccess.php';
+require_once __DIR__ . '/../services/DriverVerification.php';
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -30,6 +31,11 @@ try {
 
     if ($conductor_id <= 0) {
         throw new Exception('ID de conductor inválido');
+    }
+
+    $authorizedId = ConductorAccess::requireOwnId($db);
+    if ($authorizedId !== $conductor_id) {
+        sendJsonResponse(false, 'Acceso denegado.', [], 403, 'FORBIDDEN');
     }
 
     // Obtener información básica del conductor desde tabla usuarios
@@ -102,6 +108,11 @@ try {
         $conductor['estado_verificacion'] = 'pendiente';
         $conductor['fecha_ultima_verificacion'] = null;
     }
+
+    $verification = DriverVerification::evaluate(DriverVerification::load($db, $conductor_id));
+    $conductor['estado_operativo'] = $verification['estado_operativo'];
+    $conductor['estado_verificacion'] = $verification['estado_operativo'] === 'incompleto' ? 'pendiente' : $verification['estado_operativo'];
+    $conductor['aprobado'] = $verification['puede_operar'] ? 1 : 0;
 
     // Obtener ubicación del usuario desde ubicaciones_usuario
     $query_ubicacion = "SELECT 

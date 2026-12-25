@@ -7,9 +7,10 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
-require_once '../config/database.php';
+require_once __DIR__ . '/../middleware/ConductorWriteAccess.php';
+require_once __DIR__ . '/../services/DriverVerification.php';
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -39,73 +40,23 @@ try {
         throw new Exception('ID de conductor inválido');
     }
 
-    // Verify conductor exists and profile is complete
-    $checkQuery = "SELECT 
-                    u.id,
-                    dc.licencia_conduccion,
-                    dc.licencia_vencimiento,
-                    dc.vehiculo_placa,
-                    dc.estado_verificacion
-                   FROM usuarios u
-                   LEFT JOIN detalles_conductor dc ON u.id = dc.usuario_id
-                   WHERE u.id = :conductor_id AND u.tipo_usuario = 'conductor'";
-    
-    $checkStmt = $db->prepare($checkQuery);
-    $checkStmt->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
-    $checkStmt->execute();
-    
-    $conductor = $checkStmt->fetch(PDO::FETCH_ASSOC);
-    
-    if (!$conductor) {
-        throw new Exception('Conductor no encontrado');
-    }
-
-    // Validate profile completeness
-    $errors = [];
-    
-    if (empty($conductor['licencia_conduccion'])) {
-        $errors[] = 'Debes registrar tu licencia de conducción';
-    }
-    
-    if (empty($conductor['licencia_vencimiento'])) {
-        $errors[] = 'Debes registrar la fecha de vencimiento de tu licencia';
-    } else {
-        // Check if license is not expired
-        $vencimiento = new DateTime($conductor['licencia_vencimiento']);
-        $hoy = new DateTime();
-        if ($vencimiento < $hoy) {
-            $errors[] = 'Tu licencia de conducción está vencida';
-        }
-    }
-    
-    if (empty($conductor['vehiculo_placa'])) {
-        $errors[] = 'Debes registrar tu vehículo';
-    }
-
-    if (!empty($errors)) {
+    ConductorWriteAccess::requireOwner($db, $conductor_id);
+    $driver = DriverVerification::load($db, $conductor_id);
+    $verification = DriverVerification::evaluate($driver);
+    if (!$verification['perfil_completo']) {
+        http_response_code(422);
         echo json_encode([
             'success' => false,
-            'message' => 'Perfil incompleto',
-            'errors' => $errors
+            'message' => 'Completa o actualiza los datos y documentos indicados.',
+            'data' => $verification,
         ]);
         exit();
     }
-
-    // Check if already submitted
-    if ($conductor['estado_verificacion'] === 'en_revision') {
+    if ($verification['puede_operar'] || ($driver['estado_verificacion'] ?? '') === 'en_revision') {
         echo json_encode([
             'success' => true,
-            'message' => 'Tu perfil ya está en revisión',
-            'estado_verificacion' => 'en_revision'
-        ]);
-        exit();
-    }
-
-    if ($conductor['estado_verificacion'] === 'aprobado') {
-        echo json_encode([
-            'success' => true,
-            'message' => 'Tu perfil ya está aprobado',
-            'estado_verificacion' => 'aprobado'
+            'message' => $verification['puede_operar'] ? 'Tu perfil ya está aprobado' : 'Tu perfil ya está en revisión',
+            'estado_verificacion' => $verification['estado_operativo'],
         ]);
         exit();
     }
@@ -113,6 +64,7 @@ try {
     // Update verification status
     $updateQuery = "UPDATE detalles_conductor 
                     SET estado_verificacion = 'en_revision',
+                        estado_aprobacion = 'pendiente', aprobado = 0, disponible = 0,
                         fecha_ultima_verificacion = NOW(),
                         actualizado_en = NOW()
                     WHERE usuario_id = :conductor_id";
@@ -138,10 +90,14 @@ try {
                     NOW()
                  )";
     
-    $logStmt = $db->prepare($logQuery);
-    $logStmt->bindParam(':usuario_id', $conductor_id, PDO::PARAM_INT);
-    $logStmt->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
-    $logStmt->execute();
+    try {
+        $logStmt = $db->prepare($logQuery);
+        $logStmt->bindParam(':usuario_id', $conductor_id, PDO::PARAM_INT);
+        $logStmt->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
+        $logStmt->execute();
+    } catch (PDOException $logError) {
+        error_log('No se pudo registrar la auditoría del envío de verificación.');
+    }
 
     echo json_encode([
         'success' => true,

@@ -7,9 +7,10 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
-require_once '../config/database.php';
+require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../middleware/ConductorWriteAccess.php';
 
 function normalizeConductorVehicleType($rawType): string
 {
@@ -68,6 +69,8 @@ try {
     if ($conductor_id <= 0) {
         throw new Exception('ID de conductor inválido');
     }
+
+    ConductorWriteAccess::requireOwner($db, $conductor_id);
 
     // Verify conductor exists
     $checkQuery = "SELECT id FROM usuarios WHERE id = :conductor_id AND tipo_usuario = 'conductor'";
@@ -149,6 +152,18 @@ try {
     $checkDetallesStmt->execute();
 
     if ($checkDetallesStmt->rowCount() > 0) {
+        $verificationFields = [];
+        foreach ([
+            'licencia_conduccion', 'licencia_vencimiento', 'vehiculo_tipo',
+            'vehiculo_marca', 'vehiculo_modelo', 'vehiculo_anio', 'vehiculo_color', 'vehiculo_placa',
+        ] as $field) {
+            if (array_key_exists(':' . $field, $params)) {
+                $verificationFields[$field] = $params[':' . $field];
+            }
+        }
+        if ($verificationFields) {
+            ConductorWriteAccess::resetApprovalIfChanged($db, $conductor_id, $verificationFields);
+        }
         // Update existing record
         $updateQuery = "UPDATE detalles_conductor SET " . implode(", ", $updateFields) . " WHERE usuario_id = :usuario_id";
         $updateStmt = $db->prepare($updateQuery);
@@ -162,7 +177,7 @@ try {
         // Insert new record
         $requiredFields = [
             'licencia_conduccion' => '',
-            'licencia_vencimiento' => date('Y-m-d', strtotime('+1 year')),
+            'licencia_vencimiento' => null,
             'vehiculo_tipo' => 'moto',
             'vehiculo_placa' => ''
         ];

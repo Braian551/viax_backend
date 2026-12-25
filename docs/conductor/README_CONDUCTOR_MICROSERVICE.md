@@ -539,3 +539,13 @@ conserva la aprobación existente.
 ## Carga de documentos
 
 La carga valida el contenido, el formato y el tamaño del archivo. El historial registra el indicador booleano de verificación por administrador. Los errores devuelven un código estable sin detalles internos del almacenamiento o de la base de datos.
+
+## Verificación y disponibilidad
+
+`DriverVerification` evalúa los datos y archivos del conductor y la vigencia de la licencia, el SOAT y la tecnomecánica. La disponibilidad y la asignación requieren un perfil completo y los tres indicadores de aprobación coincidentes. Una vinculación con una empresa conserva su propio estado y por sí sola no habilita al conductor.
+
+El perfil devuelve `estado_operativo`, `documentos_pendientes` y `documentos_vencidos`. La activación responde con `DRIVER_PROFILE_INCOMPLETE` (409) cuando faltan datos o hay documentos vencidos, o con `DRIVER_NOT_APPROVED` (403) si falta la aprobación. El conductor puede editar su perfil y enviar los documentos para revisión. La empresa o el administrador debe revisar los cambios antes de aprobarlos.
+
+Los perfiles históricos con indicadores contradictorios quedan pendientes de revisión. No se aprueban automáticamente ni se modifican registros al consultar el perfil. La prueba local de la evaluación se ejecuta con `php scripts/check_driver_verification.php` desde el repositorio del backend.
+
+La empresa puede actualizar los datos de licencia, vehículo y documentos de sus conductores vinculados mediante la acción `actualizar_datos` de `company/conductores_documentos.php`. Los archivos se cargan desde el perfil del conductor. Un cambio de datos reinicia la aprobación y la disponibilidad y genera una notificación para el conductor.

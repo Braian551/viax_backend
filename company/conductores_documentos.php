@@ -29,15 +29,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../utils/NotificationHelper.php';
+require_once __DIR__ . '/../middleware/SessionAccess.php';
+require_once __DIR__ . '/../services/DriverVerification.php';
 
 try {
     $database = new Database();
     $db = $database->getConnection();
 
+    $sessionUser = SessionAccess::requireUser($db);
+    $sessionCompany = (int)($sessionUser['empresa_id'] ?? 0);
+    if ($sessionUser['tipo_usuario'] !== 'empresa' || $sessionCompany < 1) {
+        sendJsonResponse(false, 'Acceso denegado.', [], 403, 'FORBIDDEN');
+    }
     if ($_SERVER['REQUEST_METHOD'] === 'GET') {
+        if (isset($_GET['empresa_id']) && (int)$_GET['empresa_id'] !== $sessionCompany) {
+            sendJsonResponse(false, 'Acceso denegado.', [], 403, 'FORBIDDEN');
+        }
+        $_GET['empresa_id'] = $sessionCompany;
+        $_GET['user_id'] = $sessionUser['id'];
         handleGet($db);
     } elseif ($_SERVER['REQUEST_METHOD'] === 'POST') {
-        handlePost($db);
+        handlePost($db, $sessionUser);
     } else {
         throw new Exception('Método no permitido');
     }
@@ -94,14 +106,16 @@ function handleGet($db) {
         }
     }
 
+    $stateSql = DriverVerification::sqlState('dc');
+
     // Query para estadísticas de la empresa
     // Incluye tanto conductores como clientes que tienen solicitud de vinculación pendiente
     $stats_sql = "SELECT 
                     COUNT(DISTINCT u.id) as total,
-                    SUM(CASE WHEN (dc.estado_verificacion IN ('pendiente', 'en_revision') OR dc.estado_verificacion IS NULL) AND (sv.estado IS NULL OR sv.estado != 'rechazada') THEN 1 ELSE 0 END) as pendientes,
-                    SUM(CASE WHEN dc.estado_verificacion = 'en_revision' AND (sv.estado IS NULL OR sv.estado != 'rechazada') THEN 1 ELSE 0 END) as en_revision,
-                    SUM(CASE WHEN dc.estado_verificacion = 'aprobado' AND (sv.estado IS NULL OR sv.estado != 'rechazada') THEN 1 ELSE 0 END) as aprobados,
-                    SUM(CASE WHEN dc.estado_verificacion = 'rechazado' OR sv.estado = 'rechazada' THEN 1 ELSE 0 END) as rechazados,
+                    SUM(CASE WHEN ($stateSql IN ('incompleto', 'pendiente', 'en_revision')) AND (sv.estado IS NULL OR sv.estado != 'rechazada') THEN 1 ELSE 0 END) as pendientes,
+                    SUM(CASE WHEN $stateSql = 'en_revision' AND (sv.estado IS NULL OR sv.estado != 'rechazada') THEN 1 ELSE 0 END) as en_revision,
+                    SUM(CASE WHEN $stateSql = 'aprobado' AND (sv.estado IS NULL OR sv.estado != 'rechazada') THEN 1 ELSE 0 END) as aprobados,
+                    SUM(CASE WHEN $stateSql = 'rechazado' OR sv.estado = 'rechazada' THEN 1 ELSE 0 END) as rechazados,
                     SUM(CASE WHEN (
                         (dc.licencia_vencimiento IS NOT NULL AND dc.licencia_vencimiento < CURRENT_DATE) OR
                         (dc.soat_vencimiento IS NOT NULL AND dc.soat_vencimiento < CURRENT_DATE) OR
@@ -114,7 +128,7 @@ function handleGet($db) {
                 FROM solicitudes_vinculacion_conductor
                 WHERE empresa_id = :empresa_filter_stats
                 ORDER BY conductor_id, 
-                    CASE WHEN estado = 'pendiente' THEN 1 WHEN estado = 'rechazada' THEN 2 ELSE 3 END ASC,
+                    CASE WHEN estado = 'pendiente' THEN 0 ELSE 1 END ASC,
                     creado_en DESC
             ) sv ON u.id = sv.conductor_id
                   WHERE (u.tipo_usuario = 'conductor' OR u.id IN (SELECT conductor_id FROM solicitudes_vinculacion_conductor WHERE empresa_id = :empresa_id_stats))
@@ -174,20 +188,11 @@ function handleGet($db) {
     }
 
     if ($estado_verificacion !== null) {
-        if ($estado_verificacion === 'rechazado') {
-            $where_clauses[] = "(dc.estado_verificacion = 'rechazado' OR u.id IN (SELECT conductor_id FROM solicitudes_vinculacion_conductor WHERE empresa_id = :empresa_id_rech AND estado = 'rechazada'))";
-            $params[':empresa_id_rech'] = $empresa_id;
+        if ($estado_verificacion === 'pendiente') {
+            $where_clauses[] = "$stateSql IN ('incompleto', 'pendiente', 'en_revision')";
         } else {
-            // Excluir solicitudes rechazadas de otros filtros
-            $where_clauses[] = "u.id NOT IN (SELECT conductor_id FROM solicitudes_vinculacion_conductor WHERE empresa_id = :empresa_id_norech AND estado = 'rechazada')";
-            $params[':empresa_id_norech'] = $empresa_id;
-
-            if ($estado_verificacion === 'pendiente') {
-                $where_clauses[] = "(dc.estado_verificacion IN ('pendiente', 'en_revision') OR dc.estado_verificacion IS NULL)";
-            } else {
-                $where_clauses[] = "dc.estado_verificacion = :estado";
-                $params[':estado'] = $estado_verificacion;
-            }
+            $where_clauses[] = "$stateSql = :estado";
+            $params[':estado'] = $estado_verificacion;
         }
     }
 
@@ -231,14 +236,14 @@ function handleGet($db) {
                 FROM solicitudes_vinculacion_conductor
                 WHERE empresa_id = :empresa_filter
                 ORDER BY conductor_id, 
-                    CASE WHEN estado = 'pendiente' THEN 1 WHEN estado = 'rechazada' THEN 2 ELSE 3 END ASC,
+                    CASE WHEN estado = 'pendiente' THEN 0 ELSE 1 END ASC,
                     creado_en DESC
             ) sv ON u.id = sv.conductor_id
             WHERE $where_sql
             ORDER BY 
                 CASE WHEN sv.id IS NOT NULL THEN 0 ELSE 1 END ASC,
                 CASE 
-                     WHEN dc.estado_verificacion = 'en_revision' THEN 0 
+                     WHEN $stateSql = 'en_revision' THEN 0
                      WHEN dc.estado_verificacion = 'pendiente' THEN 1
                      WHEN dc.estado_verificacion IS NULL THEN 2
                      ELSE 3 
@@ -257,40 +262,11 @@ function handleGet($db) {
     
     $conductores = [];
     while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
-        // Calcular documentos
-        $documentos_requeridos = [
-            'licencia_conduccion' => 'Número de licencia',
-            'licencia_vencimiento' => 'Vencimiento de licencia',
-            'vehiculo_placa' => 'Placa del vehículo',
-            'soat_numero' => 'Número SOAT',
-            'soat_vencimiento' => 'Vencimiento SOAT',
-            'tecnomecanica_numero' => 'Número Tecnomecánica',
-            'tecnomecanica_vencimiento' => 'Vencimiento Tecnomecánica',
-        ];
-
-        $pendientes = [];
-        $completos = 0;
-        foreach ($documentos_requeridos as $campo => $nombre) {
-            if (empty($row[$campo])) {
-                $pendientes[] = $nombre;
-            } else {
-                $completos++;
-            }
-        }
-
-        // Verificar documentos vencidos
-        $documentos_vencidos = [];
-        $hoy = date('Y-m-d');
-        
-        if (!empty($row['licencia_vencimiento']) && $row['licencia_vencimiento'] < $hoy) {
-            $documentos_vencidos[] = 'Licencia de conducción';
-        }
-        if (!empty($row['soat_vencimiento']) && $row['soat_vencimiento'] < $hoy) {
-            $documentos_vencidos[] = 'SOAT';
-        }
-        if (!empty($row['tecnomecanica_vencimiento']) && $row['tecnomecanica_vencimiento'] < $hoy) {
-            $documentos_vencidos[] = 'Tecnomecánica';
-        }
+        $verification = DriverVerification::evaluate($row);
+        $pendientes = $verification['documentos_pendientes'];
+        $documentos_vencidos = $verification['documentos_vencidos'];
+        $totalRequired = count(DriverVerification::requiredFields());
+        $completos = $totalRequired - count($pendientes);
 
         // Determinar si es solicitud pendiente o conductor vinculado
         // Only mark as pending if the state is actually 'pendiente'
@@ -304,6 +280,11 @@ function handleGet($db) {
             // Estado de vinculación
             'es_solicitud_pendiente' => $esSolicitudPendiente,
             'esta_vinculado' => $estaVinculado,
+            'estado_operativo' => $verification['estado_operativo'],
+            'razon_rechazo' => $row['razon_rechazo'] ?? null,
+            'perfil_completo' => $verification['perfil_completo'],
+            'faltantes_verificacion' => $verification['documentos_pendientes'],
+            'vencidos_verificacion' => $verification['documentos_vencidos'],
             'solicitud_id' => $row['solicitud_id'],
             'estado_solicitud' => $row['estado_solicitud'],
             'mensaje_conductor' => $row['mensaje_conductor'],
@@ -324,6 +305,7 @@ function handleGet($db) {
             'licencia_conduccion' => $row['licencia_conduccion'],
             'licencia_vencimiento' => $row['licencia_vencimiento'],
             'licencia_categoria' => $row['licencia_categoria'],
+            'licencia_expedicion' => $row['licencia_expedicion'],
             'licencia_foto_url' => $row['licencia_foto_url'],
             'licencia_tipo_archivo' => $row['licencia_tipo_archivo'] ?? 'imagen',
             
@@ -350,14 +332,14 @@ function handleGet($db) {
             'tarjeta_propiedad_tipo_archivo' => $row['tarjeta_propiedad_tipo_archivo'] ?? 'imagen',
             
             // Estado de verificación
-            'estado_verificacion' => $row['estado_verificacion'] ?? 'pendiente',
+            'estado_verificacion' => $verification['estado_operativo'] === 'incompleto' ? 'pendiente' : $verification['estado_operativo'],
             'fecha_ultima_verificacion' => $row['fecha_ultima_verificacion'],
             
             // Análisis de documentos
             'documentos_pendientes' => $pendientes,
             'documentos_completos' => $completos,
-            'total_documentos_requeridos' => count($documentos_requeridos),
-            'porcentaje_completitud' => round(($completos / count($documentos_requeridos)) * 100, 2),
+            'total_documentos_requeridos' => $totalRequired,
+            'porcentaje_completitud' => round(($completos / $totalRequired) * 100, 2),
             'documentos_vencidos' => $documentos_vencidos,
             'tiene_documentos_vencidos' => count($documentos_vencidos) > 0,
         ];
@@ -382,7 +364,7 @@ function handleGet($db) {
 /**
  * POST: Aprobar o rechazar documentos/solicitud de un conductor
  */
-function handlePost($db) {
+function handlePost($db, $sessionUser) {
     $input = json_decode(file_get_contents('php://input'), true);
     
     if (!$input) {
@@ -392,7 +374,10 @@ function handlePost($db) {
     $empresa_id = isset($input['empresa_id']) ? intval($input['empresa_id']) : 0;
     $conductor_id = isset($input['conductor_id']) ? intval($input['conductor_id']) : 0;
     $accion = isset($input['accion']) ? $input['accion'] : '';
-    $procesado_por = isset($input['procesado_por']) ? intval($input['procesado_por']) : 0;
+    if ($empresa_id !== (int)$sessionUser['empresa_id']) {
+        sendJsonResponse(false, 'Acceso denegado.', [], 403, 'FORBIDDEN');
+    }
+    $procesado_por = (int)$sessionUser['id'];
     $razon = isset($input['razon']) ? trim($input['razon']) : '';
     
     if ($empresa_id <= 0 || $conductor_id <= 0) {
@@ -407,10 +392,14 @@ function handlePost($db) {
         $conductorNombre = 'Conductor #' . $conductor_id;
     }
     
-    if (!in_array($accion, ['aprobar', 'rechazar', 'aprobar_solicitud', 'rechazar_solicitud', 'aprobar_documentos', 'rechazar_documentos', 'desactivar', 'desvincular'])) {
+    if (!in_array($accion, ['aprobar', 'rechazar', 'aprobar_solicitud', 'rechazar_solicitud', 'aprobar_documentos', 'rechazar_documentos', 'actualizar_datos', 'desactivar', 'desvincular'])) {
         throw new Exception('Acción inválida');
     }
     
+    if (in_array($accion, ['rechazar', 'rechazar_solicitud', 'rechazar_documentos'], true) && $razon === '') {
+        throw new DomainException('Indica el motivo del rechazo.');
+    }
+
     // Map simple actions to specific ones
     if ($accion === 'aprobar') {
         $accion = 'aprobar_documentos';
@@ -419,8 +408,90 @@ function handlePost($db) {
     }
     
     $db->beginTransaction();
-    
+
     try {
+        // Una empresa solo puede actuar sobre sus solicitudes o conductores vinculados.
+        $isRequest = in_array($accion, ['aprobar_solicitud', 'rechazar_solicitud'], true);
+        $scope = $isRequest
+            ? "SELECT 1 FROM solicitudes_vinculacion_conductor WHERE conductor_id = :id AND empresa_id = :empresa AND estado = 'pendiente'"
+            : "SELECT 1 FROM usuarios WHERE id = :id AND empresa_id = :empresa AND tipo_usuario = 'conductor' FOR UPDATE";
+        $scopeStmt = $db->prepare($scope);
+        $scopeStmt->execute([':id' => $conductor_id, ':empresa' => $empresa_id]);
+        if (!$scopeStmt->fetchColumn()) {
+            throw new DomainException('El conductor no pertenece a esta empresa o la solicitud ya cambió.');
+        }
+        if ($accion === 'actualizar_datos') {
+            $fields = $input['datos'] ?? null;
+            $allowed = [
+                'licencia_conduccion', 'licencia_expedicion', 'licencia_vencimiento', 'licencia_categoria',
+                'vehiculo_tipo', 'vehiculo_marca', 'vehiculo_modelo', 'vehiculo_anio', 'vehiculo_color',
+                'vehiculo_placa', 'soat_numero', 'soat_vencimiento', 'tecnomecanica_numero',
+                'tecnomecanica_vencimiento', 'tarjeta_propiedad_numero',
+            ];
+            if (!is_array($fields) || !$fields || array_diff(array_keys($fields), $allowed)) {
+                throw new DomainException('Los datos enviados no son válidos.');
+            }
+            foreach ($fields as $field => &$value) {
+                if (!is_scalar($value) || trim((string)$value) === '' || strlen((string)$value) > 160) {
+                    throw new DomainException('Completa los campos que deseas actualizar.');
+                }
+                $value = trim((string)$value);
+                if (in_array($field, ['licencia_expedicion', 'licencia_vencimiento', 'soat_vencimiento', 'tecnomecanica_vencimiento'], true)) {
+                    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/D', $value)) {
+                        throw new DomainException('Las fechas deben tener el formato AAAA-MM-DD.');
+                    }
+                    $date = DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+                    if (!$date || $date->format('Y-m-d') !== $value) {
+                        throw new DomainException('Las fechas deben tener el formato AAAA-MM-DD.');
+                    }
+                } elseif ($field === 'vehiculo_anio') {
+                    if (!ctype_digit($value) || (int)$value < 1900 || (int)$value > (int)date('Y') + 1) {
+                        throw new DomainException('El año del vehículo no es válido.');
+                    }
+                    $value = (int)$value;
+                } elseif ($field === 'vehiculo_tipo' && !in_array($value, ['moto', 'mototaxi', 'taxi', 'auto'], true)) {
+                    throw new DomainException('El tipo de vehículo no es válido.');
+                } elseif ($field === 'vehiculo_placa') {
+                    $value = strtoupper($value);
+                }
+            }
+            unset($value);
+            if (!DriverVerification::load($db, $conductor_id, true)) {
+                throw new DomainException('El conductor debe registrar primero su perfil.');
+            }
+            require_once __DIR__ . '/../middleware/ConductorWriteAccess.php';
+            $changed = ConductorWriteAccess::resetApprovalIfChanged($db, $conductor_id, $fields);
+            if ($changed) {
+                $assignments = implode(', ', array_map(fn ($field) => "$field = ?", array_keys($fields)));
+                $update = $db->prepare("UPDATE detalles_conductor SET $assignments, actualizado_en = NOW() WHERE usuario_id = ?");
+                $update->execute([...array_values($fields), $conductor_id]);
+            }
+            $db->commit();
+            if ($changed) {
+                try {
+                    NotificationHelper::crear($conductor_id, 'driver_document_update', 'Datos del perfil actualizados',
+                        'Tu empresa actualizó datos del perfil. Revisa tus documentos y envía el perfil a verificación.',
+                        'detalles_conductor', $conductor_id, ['estado' => 'pendiente']);
+                } catch (Throwable $notifyError) {
+                    error_log('No se pudo notificar la actualización del perfil del conductor.');
+                }
+            }
+            echo json_encode(['success' => true, 'message' => $changed
+                ? 'Datos actualizados. El perfil requiere una nueva revisión.' : 'No hay cambios para guardar.'], JSON_UNESCAPED_UNICODE);
+            return;
+        }
+        if ($accion === 'aprobar_solicitud') {
+            $owner = $db->prepare('SELECT empresa_id FROM usuarios WHERE id = :id FOR UPDATE');
+            $owner->execute([':id' => $conductor_id]);
+            $currentCompany = (int)$owner->fetchColumn();
+            if ($currentCompany > 0 && $currentCompany !== $empresa_id) {
+                throw new DomainException('El conductor ya está vinculado a otra empresa.');
+            }
+        }
+        if (in_array($accion, ['aprobar_solicitud', 'aprobar_documentos'], true)) {
+            DriverVerification::requireComplete($db, $conductor_id);
+        }
+
         if ($accion === 'aprobar_solicitud') {
             // Buscar la solicitud pendiente
             $solicitudQuery = "SELECT id FROM solicitudes_vinculacion_conductor 
@@ -472,7 +543,7 @@ function handlePost($db) {
                  $updateCond = "UPDATE detalles_conductor 
                                SET estado_verificacion = 'aprobado', 
                                    estado_aprobacion = 'aprobado',
-                                   aprobado = 1,
+                                   aprobado = 1, razon_rechazo = NULL,
                                    fecha_ultima_verificacion = NOW(),
                                    actualizado_en = NOW()
                                WHERE usuario_id = :conductor_id";
@@ -588,19 +659,7 @@ function handlePost($db) {
             $stmt->bindParam(':razon', $razon, PDO::PARAM_STR);
             $stmt->execute();
             
-            // ACTUALIZAR ESTADO DEL CONDUCTOR EN detalles_conductor
-            $updateCond = "UPDATE detalles_conductor 
-                           SET estado_verificacion = 'rechazado',
-                               estado_aprobacion = 'rechazado',
-                               aprobado = 0,
-                               razon_rechazo = :razon,
-                               fecha_ultima_verificacion = NOW(),
-                               actualizado_en = NOW()
-                           WHERE usuario_id = :conductor_id";
-            $updateStmt = $db->prepare($updateCond);
-            $updateStmt->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
-            $updateStmt->bindParam(':razon', $razon, PDO::PARAM_STR);
-            $updateStmt->execute();
+            // Rechazar la vinculación no modifica la verificación global del conductor.
             
             // Enviar correo de rechazo de vinculación
             try {
@@ -685,7 +744,7 @@ function handlePost($db) {
                 $updateQuery = "UPDATE detalles_conductor 
                                SET estado_verificacion = 'aprobado',
                                    estado_aprobacion = 'aprobado',
-                                   aprobado = 1,
+                                   aprobado = 1, razon_rechazo = NULL,
                                    fecha_ultima_verificacion = NOW(),
                                    actualizado_en = NOW()
                                WHERE usuario_id = :conductor_id";
@@ -782,34 +841,14 @@ function handlePost($db) {
             $exists = $checkStmt->fetchColumn() > 0;
             
             if (!$exists) {
-                // Create detalles_conductor record with rejected status
+                // Un rechazo sin perfil no debe inventar datos de licencia o vehículo.
                 $insertQuery = "INSERT INTO detalles_conductor (
-                                    usuario_id, 
-                                    estado_verificacion,
-                                    estado_aprobacion,
-                                    aprobado, 
-                                    razon_rechazo, 
-                                    fecha_ultima_verificacion, 
-                                    creado_en, 
-                                    actualizado_en,
-                                    licencia_conduccion,
-                                    licencia_vencimiento,
-                                    vehiculo_tipo,
-                                    vehiculo_placa
-                                ) 
-                               VALUES (
-                                    :conductor_id, 
-                                    'rechazado',
-                                    'rechazado',
-                                    0, 
-                                    :razon, 
-                                    NOW(), 
-                                    NOW(), 
-                                    NOW(),
-                                    'PENDIENTE',
-                                    '2030-01-01',
-                                    'auto',
-                                    'PENDIENTE'
+                                    usuario_id, estado_verificacion, estado_aprobacion,
+                                    aprobado, disponible, razon_rechazo, fecha_ultima_verificacion,
+                                    creado_en, actualizado_en
+                                ) VALUES (
+                                    :conductor_id, 'rechazado', 'rechazado',
+                                    0, 0, :razon, NOW(), NOW(), NOW()
                                 )";
                 $insertStmt = $db->prepare($insertQuery);
                 $insertStmt->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
@@ -820,7 +859,7 @@ function handlePost($db) {
                 $updateQuery = "UPDATE detalles_conductor 
                                SET estado_verificacion = 'rechazado',
                                    estado_aprobacion = 'rechazado',
-                                   aprobado = 0,
+                                   aprobado = 0, disponible = 0,
                                    fecha_ultima_verificacion = NOW(),
                                    razon_rechazo = :razon,
                                    actualizado_en = NOW()

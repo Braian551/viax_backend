@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../services/DriverVerification.php';
 /**
  * API: Obtener Zonas de Alta Demanda (Surge Pricing)
  * Endpoint: conductor/get_demand_zones.php
@@ -142,7 +143,7 @@ try {
         FROM detalles_conductor dc
         INNER JOIN usuarios u ON dc.usuario_id = u.id
         WHERE dc.disponible = 1
-        AND dc.estado_verificacion = 'aprobado'
+        AND " . DriverVerification::sqlEligible('dc') . "
         AND dc.latitud_actual BETWEEN ? AND ?
         AND dc.longitud_actual BETWEEN ? AND ?
         AND dc.ultima_actualizacion >= NOW() - INTERVAL '10 minutes'

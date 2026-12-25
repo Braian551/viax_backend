@@ -97,6 +97,15 @@ try {
     if ($file['size'] > $maxSize) {
         throw new DocumentUploadFailure('FILE_TOO_LARGE', 'El archivo supera el tamaño permitido.', 413);
     }
+
+    // Las instalaciones pueden tener distintas versiones de las columnas del historial.
+    $columns = $db->query("SELECT column_name FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = 'documentos_conductor_historial'")
+        ->fetchAll(PDO::FETCH_COLUMN);
+    if (array_diff(['conductor_id', 'tipo_documento', 'url_documento', 'activo'], $columns)) {
+        throw new DocumentUploadFailure('DOCUMENT_CONFIGURATION_REQUIRED',
+            'El servicio de documentos requiere una actualización. Contacta a soporte.', 503);
+    }
     
     // Determinar si es imagen o PDF y carpeta correspondiente
     $esImagen = in_array($extension, ['jpg', 'jpeg', 'png', 'webp']);
@@ -137,9 +146,11 @@ try {
         $column = $columnMap[$tipoDocumento];
         $columnTipo = $columnTipoMap[$tipoDocumento];
 
-        // Verificar si existe columna tipo_archivo (puede no existir si no se ejecutó migración)
-        $checkColumn = $db->query("SELECT column_name FROM information_schema.columns WHERE table_name = 'detalles_conductor' AND column_name = '{$columnTipo}'");
-        $tieneColumnaTipo = $checkColumn->rowCount() > 0;
+        // Comprobar la columna opcional en el esquema activo.
+        $checkColumn = $db->prepare("SELECT column_name FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = 'detalles_conductor' AND column_name = ?");
+        $checkColumn->execute([$columnTipo]);
+        $tieneColumnaTipo = $checkColumn->fetchColumn() !== false;
 
         // Actualizar la referencia y el tipo de archivo cuando exista la columna.
         if ($tieneColumnaTipo) {
@@ -154,28 +165,34 @@ try {
         }
         ConductorWriteAccess::resetApproval($db, $conductorId);
 
-        // Comprobar las columnas disponibles en el historial.
-        $checkHistorial = $db->query("SELECT column_name FROM information_schema.columns WHERE table_name = 'documentos_conductor_historial' AND column_name = 'tipo_archivo'");
-        $historialTieneTipo = $checkHistorial->rowCount() > 0;
-        
-        if ($historialTieneTipo) {
-            $stmt = $db->prepare("INSERT INTO documentos_conductor_historial 
-                (conductor_id, tipo_documento, url_documento, tipo_archivo, nombre_archivo_original, tamanio_archivo, activo, verificado_por_admin) 
-                VALUES (?, ?, ?, ?, ?, ?, 1, FALSE)");
-            $stmt->execute([
-                $conductorId, 
-                $tipoDocumento, 
-                $relativeUrl, 
-                $tipoArchivo,
-                $file['name'],
-                $file['size']
-            ]);
-        } else {
-            $stmt = $db->prepare("INSERT INTO documentos_conductor_historial 
-                (conductor_id, tipo_documento, url_documento, activo, verificado_por_admin) 
-                VALUES (?, ?, ?, 1, FALSE)");
-            $stmt->execute([$conductorId, $tipoDocumento, $relativeUrl]);
+        // Conservar solo un documento activo por tipo dentro de la misma transacción.
+        $reemplazo = in_array('reemplazado_en', $columns, true) ? ', reemplazado_en = NOW()' : '';
+        $stmt = $db->prepare("UPDATE documentos_conductor_historial SET activo = 0{$reemplazo}
+            WHERE conductor_id = ? AND tipo_documento = ? AND activo = 1");
+        $stmt->execute([$conductorId, $tipoDocumento]);
+
+        // Cada columna opcional se comprueba por separado para admitir migraciones parciales.
+        $values = [
+            'conductor_id' => $conductorId, 'tipo_documento' => $tipoDocumento,
+            'url_documento' => $relativeUrl, 'activo' => 1,
+        ];
+        foreach ([
+            'tipo_archivo' => $tipoArchivo, 'nombre_archivo_original' => $file['name'],
+            'tamanio_archivo' => $file['size'],
+        ] as $name => $value) {
+            if (in_array($name, $columns, true)) {
+                $values[$name] = $value;
+            }
         }
+        $names = array_keys($values);
+        $placeholders = array_fill(0, count($names), '?');
+        if (in_array('verificado_por_admin', $columns, true)) {
+            $names[] = 'verificado_por_admin';
+            $placeholders[] = 'FALSE';
+        }
+        $stmt = $db->prepare('INSERT INTO documentos_conductor_historial (' . implode(', ', $names)
+            . ') VALUES (' . implode(', ', $placeholders) . ')');
+        $stmt->execute(array_values($values));
 
         $db->commit();
 

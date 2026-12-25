@@ -540,6 +540,13 @@ conserva la aprobación existente.
 
 La carga valida el contenido, el formato y el tamaño del archivo. El historial registra el indicador booleano de verificación por administrador. Los errores devuelven un código estable sin detalles internos del almacenamiento o de la base de datos.
 
+La carga comprueba las columnas disponibles del historial y registra los campos
+opcionales presentes en el esquema. Al reemplazar un archivo, desactiva su
+entrada anterior en la misma transacción. Si faltan las columnas esenciales,
+responde con `DOCUMENT_CONFIGURATION_REQUIRED` antes de almacenar el archivo.
+El perfil incluye el identificador de empresa dentro del vehículo para conservar
+la vinculación al editar sus documentos.
+
 ## Verificación y disponibilidad
 
 `DriverVerification` evalúa los datos y archivos del conductor y la vigencia de la licencia, el SOAT y la tecnomecánica. La disponibilidad y la asignación requieren un perfil completo y los tres indicadores de aprobación coincidentes. Una vinculación con una empresa conserva su propio estado y por sí sola no habilita al conductor.

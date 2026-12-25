@@ -84,7 +84,7 @@ try {
     $conductor = $stmt->fetch(PDO::FETCH_ASSOC);
 
     if (!$conductor) {
-        // No driver registration found for this user
+        // El usuario no tiene registro de conductor
         echo json_encode([
             'success' => false,
             'message' => 'No se encontró registro de conductor para este usuario'
@@ -92,7 +92,7 @@ try {
         exit();
     }
 
-    // Build profile response
+    // Construir la respuesta del perfil
     $profile = [
         'conductor_id' => (int)$conductor['id'],
         'nombre_completo' => trim($conductor['nombre'] . ' ' . $conductor['apellido']),
@@ -110,13 +110,13 @@ try {
         'empresa_id' => $conductor['empresa_id'],
         'empresa_nombre' => $conductor['empresa_nombre'],
         
-        // License information
+        // Información de la licencia
         'licencia' => null,
         
-        // Vehicle information
+        // Información del vehículo
         'vehiculo' => null,
         
-        // Profile completion status
+        // Estado de completitud del perfil
         'is_profile_complete' => false,
         'completion_percentage' => 0.0,
         'pending_tasks' => [],
@@ -124,7 +124,7 @@ try {
         'documentos_rechazados' => []
     ];
 
-    // Build license info if exists
+    // Construir la información de la licencia si existe
     if (!empty($conductor['licencia_conduccion'])) {
         $profile['licencia'] = [
             'licencia_conduccion' => $conductor['licencia_conduccion'],
@@ -133,13 +133,14 @@ try {
             'licencia_categoria' => $conductor['licencia_categoria'] ?? 'C1',
             'estado' => 'activa',
             'licencia_foto_url' => $conductor['licencia_foto_url'],
-            'licencia_foto_reverso' => null // Not yet implemented
+            'licencia_foto_reverso' => null // Aún no implementado
         ];
     }
 
-    // Build vehicle info if exists
+    // Construir la información del vehículo si existe
     if (!empty($conductor['vehiculo_placa'])) {
         $profile['vehiculo'] = [
+            'empresa_id' => $conductor['empresa_id'],
             'vehiculo_placa' => $conductor['vehiculo_placa'],
             'vehiculo_tipo' => $conductor['vehiculo_tipo'],
             'vehiculo_marca' => $conductor['vehiculo_marca'],
@@ -162,11 +163,11 @@ try {
         ];
     }
 
-    // Calculate completion percentage
-    $total_items = 2; // license and vehicle (with documents)
+    // Calcular el porcentaje de completitud
+    $total_items = 2; // licencia y vehículo con documentos
     $completed_items = 0;
     
-    // Check license completion
+    // Comprobar la completitud de la licencia
     $license_complete = !empty($conductor['licencia_conduccion']) && 
                        !empty($conductor['licencia_vencimiento']) &&
                        !empty($conductor['licencia_categoria']);
@@ -178,7 +179,7 @@ try {
         $profile['documentos_pendientes'][] = 'licencia';
     }
     
-    // Check vehicle completion
+    // Comprobar la completitud del vehículo
     $vehicle_complete = !empty($conductor['vehiculo_placa']) && 
                        !empty($conductor['vehiculo_marca']) &&
                        !empty($conductor['vehiculo_modelo']) &&

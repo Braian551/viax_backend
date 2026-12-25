@@ -101,6 +101,8 @@
 /api/company/dashboard_stats.php company/panel_reads.php;
 /api/company/conductores_documentos company/conductores_documentos.php;
 /api/company/conductores_documentos.php company/conductores_documentos.php;
+/api/company/conductor_documento company/conductor_documento.php;
+/api/company/conductor_documento.php company/conductor_documento.php;
 /api/company/platform_debt_context company/panel_reads.php;
 /api/company/platform_debt_context.php company/panel_reads.php;
 /api/company/get_debtors company/panel_reads.php;

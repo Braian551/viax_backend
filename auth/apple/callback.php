@@ -38,7 +38,7 @@ try {
     $name = is_array($input['name'] ?? null) ? $input['name'] : [];
     $collision = AccountLinking::collision($db, 'apple', $claims, $refresh);
     if ($collision) {
-        sendJsonResponse(false, 'Verifica tu cuenta para vincular Apple.', $collision, 409, 'LINK_REQUIRED');
+        sendJsonResponse(false, 'Tu cuenta está vinculada con otro método de acceso. Usa el método que ya tenías para continuar.', $collision, 409, 'LINK_REQUIRED');
     }
     [$user, $new] = AppleNativeAccounts::resolve($db, $claims, $refresh, $name, $linkUser);
     $access = Auth::generateAccessToken();

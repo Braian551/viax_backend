@@ -6,7 +6,7 @@ Las identidades Google y Apple se reconocen por su identificador de proveedor. U
 
 - `POST /api/auth/methods` admite `list`, `begin`, `prepare`, `authorize`, `change`, `email_code`, `verify_email` y `cancel`. Las operaciones de perfil requieren una sesión móvil. Los desafíos se almacenan por hash y se consumen al completar el cambio.
 - `POST /api/auth/password_reset` admite `request`, `verify` y `reset`. `intent=link` verifica el correo antes de preparar la vinculación con un proveedor existente. La recuperación devuelve un permiso de uso único.
-- Los callbacks Apple y Google devuelven `LINK_REQUIRED` y un desafío cuando corresponde. Las versiones antiguas reciben el error y pueden iniciar sesión con su método habitual.
+- Los callbacks Apple y Google devuelven `LINK_REQUIRED`, un mensaje sobre el método de acceso vinculado y un desafío cuando corresponde. Las versiones antiguas reciben el error y pueden iniciar sesión con su método habitual.
 
 El correo privado de Apple puede ser distinto del correo de VIAX. En ese caso, vincula Apple desde una sesión autenticada en Métodos de acceso. La revocación de Apple utiliza la credencial cifrada existente. Las desvinculaciones revocan las sesiones móviles.
 

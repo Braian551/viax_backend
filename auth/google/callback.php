@@ -39,7 +39,7 @@ try {
     $db = (new Database())->getConnection();
     $collision = AccountLinking::collision($db, 'google', $claims);
     if ($collision) {
-        sendJsonResponse(false, 'Verifica tu cuenta para vincular Google.', $collision, 409, 'LINK_REQUIRED');
+        sendJsonResponse(false, 'Tu cuenta está vinculada con otro método de acceso. Usa el método que ya tenías para continuar.', $collision, 409, 'LINK_REQUIRED');
     }
     $existing = $db->prepare('SELECT 1 FROM usuarios WHERE google_id = ?');
     $existing->execute([$claims['sub']]);

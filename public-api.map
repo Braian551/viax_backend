@@ -149,6 +149,8 @@
 /api/conductor/get_historial.php conductor/get_historial.php;
 /api/conductor/get_ganancias conductor/get_ganancias.php;
 /api/conductor/get_ganancias.php conductor/get_ganancias.php;
+/api/conductor/mark_trip_offer_viewed conductor/mark_trip_offer_viewed.php;
+/api/conductor/mark_trip_offer_viewed.php conductor/mark_trip_offer_viewed.php;
 /api/conductor/debt_payment_context conductor/debt_payment_context.php;
 /api/conductor/debt_payment_context.php conductor/debt_payment_context.php;
 /api/conductor/report_debt_payment conductor/report_debt_payment.php;

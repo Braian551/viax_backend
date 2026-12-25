@@ -28,6 +28,7 @@ require_once '../utils/NotificationHelper.php';
 require_once '../config/redis.php';
 require_once '../core/Cache.php';
 require_once '../services/driver_service.php';
+require_once __DIR__ . '/../services/SearchAssignmentEstimate.php';
 require_once __DIR__ . '/../services/RealtimeEventPublisher.php';
 require_once __DIR__ . '/../middleware/TripAccess.php';
 
@@ -138,6 +139,7 @@ try {
         }
 
         cacheTripAssignment($solicitudId, $conductorId);
+        SearchAssignmentEstimate::finish(Cache::redis(), $solicitudId, true);
         DriverGeoService::setDriverState($conductorId, 'on_trip');
         try {
             if ($redis) {
@@ -284,6 +286,7 @@ try {
         $stmt->execute([$conductorId]);
         
             $db->commit();
+            SearchAssignmentEstimate::finish(Cache::redis(), $solicitudId, true);
             cacheTripAssignment($solicitudId, $conductorId);
             DriverGeoService::setDriverState($conductorId, 'on_trip');
             try {

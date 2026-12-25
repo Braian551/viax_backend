@@ -1,0 +1,94 @@
+<?php
+
+/**
+ * Selección de solicitudes en espera con antigüedad y reparto justo.
+ * La prioridad solo afecta la siguiente extracción, sin cambiar elegibilidad
+ * ni precios. Cada dos extracciones prioritarias se atiende una normal si existe.
+ */
+final class SearchDispatchQueue
+{
+    public const PRIORITY_AFTER_SECONDS = 30;
+
+    public static function queued($redis, int $id): void
+    {
+        $redis->eval(<<<'LUA'
+if redis.call('HEXISTS', KEYS[1], 'started_at') == 0 then return 0 end
+if redis.call('HGET', KEYS[1], 'queue_state') ~= 'queued' then
+    redis.call('HSET', KEYS[1], 'queue_state', 'queued')
+    redis.call('HINCRBY', KEYS[1], 'version', 1)
+end
+return 1
+LUA, ['ride:' . $id . ':matching_experience'], 1);
+    }
+
+    public static function processing($redis, int $id): void
+    {
+        $redis->eval(<<<'LUA'
+if redis.call('HEXISTS', KEYS[1], 'started_at') == 0 then return 0 end
+if redis.call('HGET', KEYS[1], 'queue_state') ~= 'processing' then
+    redis.call('HSET', KEYS[1], 'queue_state', 'processing')
+    redis.call('HINCRBY', KEYS[1], 'version', 1)
+end
+return 1
+LUA, ['ride:' . $id . ':matching_experience'], 1);
+    }
+
+    /** Extrae de ambas colas compatibles y evita duplicar la misma solicitud. */
+    public static function pop($redis): ?int
+    {
+        $result = $redis->eval(<<<'LUA'
+local now = tonumber(redis.call('TIME')[1])
+local queue = KEYS[1]
+if redis.call('LLEN', queue) == 0 then queue = KEYS[2] end
+local entries = redis.call('LRANGE', queue, -64, -1)
+if #entries == 0 then return 0 end
+local normal, aged, oldest = nil, nil, nil
+for i = #entries, 1, -1 do
+    local id = entries[i]
+    if string.match(id, '^%d+$') and redis.call('EXISTS', 'lock:ride:' .. id) == 0 then
+        local key = 'ride:' .. id .. ':matching_experience'
+        local start = tonumber(redis.call('HGET', key, 'started_at'))
+        if start and now - start >= tonumber(ARGV[1]) then
+            if not oldest or start < oldest then aged, oldest = id, start end
+        elseif not normal then
+            normal = id
+        end
+    end
+end
+local streak = tonumber(redis.call('GET', KEYS[3]) or '0')
+local selected = aged or normal
+local priority = aged ~= nil
+if streak >= 2 and normal then selected, priority = normal, false end
+if not selected then selected = entries[#entries] end
+redis.call('LREM', queue, -1, selected)
+local other = queue == KEYS[1] and KEYS[2] or KEYS[1]
+redis.call('LREM', other, -1, selected)
+if priority then
+    redis.call('SET', KEYS[3], math.min(streak + 1, 2), 'EX', 3600)
+else
+    redis.call('DEL', KEYS[3])
+end
+local key = 'ride:' .. selected .. ':matching_experience'
+if redis.call('HEXISTS', key, 'started_at') == 1 and redis.call('EXISTS', 'lock:ride:' .. selected) == 0 then
+    redis.call('HSET', key, 'queue_state', 'processing', 'priority_level', priority and 1 or 0)
+    redis.call('HINCRBY', key, 'version', 1)
+end
+return tonumber(selected) or 0
+LUA, ['dispatch:trip_queue', 'ride_requests_queue', 'dispatch:priority_streak',
+            (string)self::PRIORITY_AFTER_SECONDS], 3);
+        return (int)$result > 0 ? (int)$result : null;
+    }
+
+    /** La hora solo se anuncia mientras la solicitud espera en la cola. */
+    public static function timing(array $data, int $now): array
+    {
+        $queued = ($data['queue_state'] ?? '') === 'queued';
+        $start = (int)($data['started_at'] ?? 0);
+        $next = $start + self::PRIORITY_AFTER_SECONDS;
+        return [
+            'priority_level' => $queued && $start > 0 && $now >= $next
+                ? 1 : (int)($data['priority_level'] ?? 0),
+            'next_escalation_at' => $queued && $start > 0 && $now < $next ? $next : null,
+        ];
+    }
+}

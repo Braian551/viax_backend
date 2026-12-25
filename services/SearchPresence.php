@@ -5,6 +5,7 @@
  */
 require_once __DIR__ . '/../core/Cache.php';
 require_once __DIR__ . '/RealtimeEventPublisher.php';
+require_once __DIR__ . '/SearchAssignmentEstimate.php';
 
 final class SearchPresence
 {
@@ -81,6 +82,9 @@ final class SearchPresence
                 $row = $stmt->fetch(PDO::FETCH_ASSOC);
                 $redis->zRem(self::KEY, (string)$id);
                 if ($row) {
+                    if (is_numeric($deadline) && (int)$deadline <= time()) {
+                        SearchAssignmentEstimate::finish($redis, $id, false);
+                    }
                     Cache::delete('ride_request:' . $id);
                     RealtimeEventPublisher::searchStatusChanged(
                         $id, (int)$row['cliente_id'], 'cancelada',

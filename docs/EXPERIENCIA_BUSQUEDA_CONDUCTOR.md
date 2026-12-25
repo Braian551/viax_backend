@@ -4,7 +4,7 @@
 
 El trabajador mantiene el resumen `ride:{id}:matching_experience` en Redis durante una hora. La versión aumenta cuando cambia el resumen. La ronda aumenta al cambiar el radio. Los candidatos corresponden al último conjunto elegible del trabajador, limitado por su consulta.
 
-`user/get_trip_status.php` devuelve el resumen en `trip.search_experience` para una solicitud pendiente y autorizada. Las horas son segundos Unix. `offers_sent` cuenta envíos realizados al canal, no entregas al dispositivo. `offers_viewed` cuenta aperturas únicas por oferta. `viewers_count` cuenta conductores distintos que abrieron la solicitud. `active_viewers` indica si la oferta dirigida vigente tiene una señal reciente de visualización. El trabajador dirige una oferta a la vez. No hay una estimación fiable de asignación.
+`user/get_trip_status.php` devuelve el resumen en `trip.search_experience` para una solicitud pendiente y autorizada. Las horas son segundos Unix. `offers_sent` cuenta envíos realizados al canal, no entregas al dispositivo. `offers_viewed` cuenta aperturas únicas por oferta. `viewers_count` cuenta conductores distintos que abrieron la solicitud. `active_viewers` indica si la oferta dirigida vigente tiene una señal reciente de visualización. El trabajador dirige una oferta a la vez.
 
 El trabajador publica `request.status_changed` al cambiar la búsqueda. El cliente recupera los datos por HTTP autenticado. El estado canónico del viaje determina la asignación.
 
@@ -30,10 +30,17 @@ La concurrencia de asignaciones, los permisos HTTP y el flujo completo requieren
 
 ## Duración de búsqueda
 
-
 La búsqueda inicial dura 300 segundos. Entre 300 y 480 segundos continúa
 automáticamente si hubo candidatos elegibles recientemente. Sin esa actividad
 se solicita autorización para continuar hasta 480 segundos. A partir de 480
 segundos se requiere autorización para buscar hasta el máximo de 600 segundos.
 El servidor conserva el inicio y el límite absoluto aunque se cierre la app.
 La autorización se registra mediante `user/authorize_search_extension.php`.
+
+## Estimación y prioridad
+
+`estimated_assignment_at` es una hora Unix de asignación, independiente de la llegada y de la duración del viaje. `estimation_confidence` vale `medium` o `high` cuando hay evidencia suficiente. Sin historial o disponibilidad, ambos campos son nulos. Se conservan hasta 200 resultados de 14 días por grupo de zona, vehículo, empresa, demanda y horario. La estimación exige al menos 20 resultados comparables, 15 asignaciones y una tasa de asignación del 75 %. Se comparan casos que alcanzaron la ronda actual y se exige una aceptación por oferta de al menos el 10 %. Se usa la mediana del tiempo restante de los casos asignados y se descartan distribuciones muy dispersas. Los datos empiezan a acumularse al habilitar esta versión.
+
+La cola selecciona solicitudes con al menos 30 segundos de espera antes de las nuevas. Tras dos extracciones prioritarias se atiende una normal si existe. La prioridad actúa al extraer de la cola y no interrumpe solicitudes en proceso. `priority_level`, `next_escalation_at`, `server_time`, `active_offers_count`, `rejected_offers_count`, `expired_offers_count` y el último resultado acompañan el resumen. No se modifican precios ni criterios de elegibilidad. Las solicitudes gestionadas por PHP se identifican ante el servicio de despacho para evitar ofertas duplicadas.
+
+La prueba aislada de Redis cubre también el historial, el reparto de cola y los resultados de varias ofertas. La aceptación simultánea requiere validar la transacción con una base de datos de pruebas.

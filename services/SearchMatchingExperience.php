@@ -1,5 +1,8 @@
 <?php
 
+require_once __DIR__ . '/SearchAssignmentEstimate.php';
+require_once __DIR__ . '/SearchDispatchQueue.php';
+
 /**
  * Estado agregado de búsqueda. Solo el trabajador y las vistas autenticadas
  * escriben estos datos. No contiene identificadores públicos de conductores.
@@ -69,6 +72,23 @@ redis.call('HINCRBY', KEYS[1], 'version', 1)
 redis.call('EXPIRE', KEYS[1], 3600)
 return 1
 LUA, [self::key($requestId)], 1);
+    }
+
+    /** Cuenta resultados de ofertas sin identificar al conductor en el contrato. */
+    public static function offerEnded($redis, int $id, string $token, string $status): void
+    {
+        if (!in_array($status, ['rejected', 'timeout'], true) || !ctype_digit($token)) return;
+        $redis->eval(<<<'LUA'
+if not redis.call('SET', KEYS[2], '1', 'NX', 'EX', 3600) then return 0 end
+if redis.call('HEXISTS', KEYS[1], 'started_at') == 0 then return 0 end
+redis.call('HINCRBY', KEYS[1], ARGV[1], 1)
+redis.call('HSET', KEYS[1], 'last_outcome', ARGV[2], 'last_outcome_at', redis.call('TIME')[1], 'phase', 'searching')
+redis.call('HINCRBY', KEYS[1], 'version', 1)
+return 1
+LUA, [
+            self::key($id), 'ride:' . $id . ':outcome:' . $token,
+            $status === 'rejected' ? 'rejected_offers_count' : 'expired_offers_count', $status,
+        ], 2);
     }
 
     /** Devuelve la oferta vigente dirigida a este conductor, si existe. */
@@ -191,9 +211,32 @@ LUA, [
             return null;
         }
         $activeViewers = self::activeViewers($redis, $requestId);
+        $driver = (int)$redis->get('ride:' . $requestId . ':current_driver');
+        $activeOffers = $driver > 0 && self::activeOffer($redis, $requestId, $driver) !== null ? 1 : 0;
+        $now = time();
+        $timing = SearchDispatchQueue::timing($data, $now);
+        $estimate = null;
+        try {
+            // El cálculo se comparte entre consultas cercanas de la misma búsqueda.
+            $cacheKey = 'ride:' . $requestId . ':match_estimate:' . intdiv($now, 10) . ':' . $activeOffers;
+            $cached = $redis->get($cacheKey);
+            if (is_string($cached)) {
+                $estimate = json_decode($cached, true);
+            } else {
+                $estimate = SearchAssignmentEstimate::estimate(
+                    $redis, $data, $now, (int)($data['candidate_count'] ?? 0), $activeOffers
+                );
+                $redis->setex($cacheKey, 15, json_encode($estimate));
+            }
+        } catch (Throwable $e) {
+            // La búsqueda continúa sin una estimación si el historial no está disponible.
+        }
         $phase = (string)($data['phase'] ?? 'searching');
         // Una señal vencida nunca debe presentarse como una revisión activa.
-        if ($activeViewers > 0) {
+        $driverStatus = $driver > 0 ? $redis->get('ride:' . $requestId . ':driver:' . $driver . ':status') : null;
+        if ($driverStatus === 'accepted') {
+            $phase = 'confirming_assignment';
+        } elseif ($activeViewers > 0) {
             $phase = 'offers_viewed';
         } elseif ($phase === 'offers_viewed') {
             $phase = 'offers_dispatched';
@@ -211,6 +254,16 @@ LUA, [
             'offers_viewed' => (int)($data['offers_viewed'] ?? 0),
             'viewers_count' => (int)($data['viewers_count'] ?? 0),
             'active_viewers' => $activeViewers,
+            'active_offers_count' => $activeOffers,
+            'rejected_offers_count' => (int)($data['rejected_offers_count'] ?? 0),
+            'expired_offers_count' => (int)($data['expired_offers_count'] ?? 0),
+            'last_outcome' => $data['last_outcome'] ?? null,
+            'last_outcome_at' => isset($data['last_outcome_at']) ? (int)$data['last_outcome_at'] : null,
+            'estimated_assignment_at' => $estimate['estimated_assignment_at'] ?? null,
+            'estimation_confidence' => $estimate['estimation_confidence'] ?? null,
+            'server_time' => $now,
+            'queue_state' => $data['queue_state'] ?? null,
+            ...$timing,
             'radius_km' => isset($data['radius_km']) ? (float)$data['radius_km'] : null,
             'max_radius_km' => isset($data['max_radius_km']) ? (float)$data['max_radius_km'] : null,
             'started_at' => (int)$data['started_at'],

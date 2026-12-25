@@ -398,7 +398,6 @@ function cancelRideRequest(PDO $db, $redis, int $requestId, string $reason): voi
                AND LOWER(estado) IN ('pendiente', 'requested')"
         );
         $stmt->execute([':id' => $requestId]);
-
         Cache::set('ride:' . $requestId . ':cancel_reason', $reason, 300);
         $redis->publish('trip:events:' . $requestId, json_encode([
             'trip_id' => $requestId,
@@ -434,6 +433,9 @@ function markNoDriversAvailable(PDO $db, $redis, int $requestId): void
                AND LOWER(estado) IN ('pendiente', 'requested', 'sin_conductores', 'timeout', 'exhausted')"
         );
         $stmt->execute([':id' => $requestId]);
+        if ($stmt->rowCount() > 0) {
+            SearchAssignmentEstimate::finish($redis, $requestId, false);
+        }
 
         Cache::set('ride:' . $requestId . ':cancel_reason', 'no_drivers_available', 300);
         $redis->setex('ride:' . $requestId . ':matching_status', 180, 'sin_conductores');
@@ -813,12 +815,11 @@ $db = $database->getConnection();
 while (true) {
     try {
         expireSearchesPeriodically($db, $redis);
-        $entry = $redis->brPop([DISPATCH_QUEUE_KEY, DISPATCH_QUEUE_FALLBACK], 3);
-        if (!is_array($entry) || !isset($entry[1])) {
+        $requestId = SearchDispatchQueue::pop($redis);
+        if ($requestId === null) {
+            sleep(1);
             continue;
         }
-
-        $requestId = intval($entry[1]);
         if ($requestId <= 0) {
             continue;
         }
@@ -843,6 +844,7 @@ while (true) {
         $driversFound = 0;
         $offeredDriverMeta = [];
         $dispatchDeadline = SearchMatchingExperience::start($redis, $requestId, time() + TRIP_CANCEL_TIMEOUT_SEC);
+        SearchDispatchQueue::processing($redis, $requestId);
         $cityId = DriverGeoService::getCityIdFromCoordinates((float)$ride['latitud_recogida'], (float)$ride['longitud_recogida']);
         $searchLatencyTotalMs = 0;
         $searchAttempts = 0;
@@ -1027,6 +1029,11 @@ while (true) {
                 refreshTripProcessLock($redis, $requestId);
                 $acceptResult = waitForAcceptance($db, $redis, $requestId, $driverId, max(1, min(OFFER_TIMEOUT_SEC, $dispatchDeadline - time())));
                 $attemptStatus = (string)($acceptResult['status'] ?? 'timeout');
+                $offerToken = (string)$redis->get('ride:' . $requestId . ':offer_ts:' . $driverId);
+                SearchMatchingExperience::offerEnded($redis, $requestId, $offerToken, $attemptStatus);
+                if (in_array($attemptStatus, ['rejected', 'timeout'], true)) {
+                    publishMatchingExperience($requestId, $ride, 'searching');
+                }
 
                 writeDispatchLog([
                     'trip_id' => $requestId,

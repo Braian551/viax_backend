@@ -828,6 +828,12 @@ try {
         if ($redis) {
             // Registrar la búsqueda antes de publicar la solicitud al trabajador.
             SearchMatchingExperience::start($redis, (int)$solicitudId, time() + SearchMatchingExperience::SEARCH_TIMEOUT_SECONDS);
+            SearchDispatchQueue::queued($redis, (int)$solicitudId);
+            try {
+                SearchAssignmentEstimate::configure($redis, (int)$solicitudId, (float)$latOrigen, (float)$lngOrigen, (string)$tipoVehiculo, $empresaId);
+            } catch (Throwable $e) {
+                // La falta de historial no impide publicar la solicitud.
+            }
             $redis->lPush('dispatch:trip_queue', (string)$solicitudId);
             $redis->lPush('ride_requests_queue', (string)$solicitudId);
             $redis->setex('ride:' . $solicitudId . ':radius', 600, '2');
@@ -883,6 +889,7 @@ try {
                 'company_id' => $empresaId,
                 'candidate_driver_ids' => $driverIds,
                 'mode' => getenv('DISPATCH_MODE') ?: 'hybrid',
+                'matching_owner' => 'php',
             ]);
 
             $zoneKey = DriverGeoService::zoneCellKey($latOrigen, $lngOrigen);

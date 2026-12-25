@@ -17,6 +17,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 require_once '../config/database.php';
 require_once '../config/redis.php';
 require_once '../core/Cache.php';
+require_once __DIR__ . '/../services/SearchMatchingExperience.php';
 require_once '../services/driver_service.php';
 require_once __DIR__ . '/../middleware/TripAccess.php';
 
@@ -135,6 +136,9 @@ function requeueRideAfterReject($redis, int $solicitudId): bool
         return false;
     }
 
+    if (!$redis->exists('lock:ride:' . $solicitudId)) {
+        SearchDispatchQueue::queued($redis, $solicitudId);
+    }
     $redis->lPush('dispatch:trip_queue', (string)$solicitudId);
     $redis->lPush('ride_requests_queue', (string)$solicitudId);
     $redis->setex('ride:' . $solicitudId . ':matching_status', 180, 'searching');

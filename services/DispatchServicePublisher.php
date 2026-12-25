@@ -90,6 +90,7 @@ class DispatchServicePublisher
                 : null,
             'candidate_driver_ids' => $candidateDriverIds,
             'source' => 'core',
+            'matching_owner' => $payload['matching_owner'] ?? null,
             'mode' => self::currentDispatchMode(),
         ];
     }

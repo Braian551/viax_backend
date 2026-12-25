@@ -40,6 +40,10 @@ final class TestRedis
             [$script, $parameters, $keyCount] = $args;
             return $this->command(array_merge(['EVAL', $script, $keyCount], $parameters));
         }
+        if ($name === 'zRevRangeByScore') {
+            [$key, $max, $min, $options] = $args;
+            return $this->command(['ZREVRANGEBYSCORE', $key, $max, $min, 'LIMIT', ...$options['limit']]);
+        }
         return $this->command(array_merge([strtoupper($name)], $args));
     }
 }
@@ -98,6 +102,68 @@ try {
     expectMatching(SearchMatchingExperience::viewed($redis, $request, $driver, $token) === 0, 'Oferta rechazada');
     $redis->del($keys[2]);
     expectMatching(SearchMatchingExperience::activeOffer($redis, $request, $driver) === null, 'Oferta vencida');
+    SearchMatchingExperience::offerEnded($redis, $request, $token, 'rejected');
+    SearchMatchingExperience::offerEnded($redis, $request, $token, 'rejected');
+    $outcome = SearchMatchingExperience::snapshot($redis, $request);
+    expectMatching($outcome['rejected_offers_count'] === 1, 'Rechazo sin duplicados');
+    $nextToken = (string)((int)$token + 1);
+    $nextDriver = $driver + 1;
+    $redis->set($keys[1], (string)$nextDriver, 'EX', 25);
+    $redis->set($prefix . ':driver:' . $nextDriver . ':status', 'pending', 'EX', 25);
+    $redis->set($prefix . ':offer_ts:' . $nextDriver, $nextToken, 'EX', 120);
+    expectMatching(SearchMatchingExperience::viewed($redis, $request, $nextDriver, $nextToken) === 2, 'Segundo conductor');
+    expectMatching(SearchMatchingExperience::snapshot($redis, $request)['viewers_count'] === 2, 'Conductores únicos');
+    SearchMatchingExperience::offerEnded($redis, $request, $nextToken, 'timeout');
+    expectMatching(SearchMatchingExperience::snapshot($redis, $request)['expired_offers_count'] === 1, 'Oferta vencida');
+    array_push($keys, $prefix . ':outcome:' . $token, $prefix . ':outcome:' . $nextToken,
+        $prefix . ':driver:' . $nextDriver . ':status', $prefix . ':offer_ts:' . $nextDriver,
+        $prefix . ':view:' . $nextDriver . ':' . $nextToken, 'driver:' . $nextDriver . ':view_rate',
+        $prefix . ':view_active:' . $nextDriver . ':' . $nextToken);
+
+    $cohort = hash('sha256', 'prueba-' . $request);
+    $history = 'matching:history:exact:' . $cohort;
+    $keys[] = $history;
+    $now = time();
+    $estimateData = ['started_at' => $now - 10, 'expires_at' => $now + 170, 'estimate_cohort' => $cohort];
+    expectMatching(SearchAssignmentEstimate::estimate($redis, $estimateData, $now, 1, 0) === null, 'Sin historial');
+    for ($i = 0; $i < 20; $i++) {
+        $sample = json_encode(['id' => (string)$i, 'duration' => $i < 16 ? 30 + $i : 180,
+            'matched' => $i < 16, 'offers' => 2, 'round' => 2]);
+        $redis->zAdd($history, $now, $sample);
+    }
+    expectMatching(SearchAssignmentEstimate::estimate($redis, $estimateData, $now, 0, 0) === null, 'Sin disponibilidad');
+    $estimate = SearchAssignmentEstimate::estimate($redis, $estimateData, $now, 1, 0);
+    expectMatching($estimate !== null && $estimate['estimated_assignment_at'] > $now, 'Estimación histórica');
+    expectMatching($estimate['estimation_confidence'] === 'medium', 'Confianza conservadora');
+    expectMatching(SearchAssignmentEstimate::estimate($redis, [...$estimateData, 'round' => 3], $now, 1, 0) === null,
+        'Sin historial para la ronda actual');
+    $redis->hSet($keys[0], 'estimate_cohort', $cohort);
+    $redis->hSet($keys[0], 'estimate_cohort_general', $cohort);
+    $keys[] = 'matching:observed:' . $request;
+    $keys[] = 'matching:history:general:' . $cohort;
+    SearchAssignmentEstimate::finish($redis, $request, true);
+    SearchAssignmentEstimate::finish($redis, $request, true);
+    expectMatching((int)$redis->zCard($history) === 21, 'Observación idempotente');
+
+    // Este guion requiere un Redis aislado. La cola debe estar vacía.
+    expectMatching((int)$redis->lLen('dispatch:trip_queue') === 0
+        && (int)$redis->lLen('ride_requests_queue') === 0, 'Colas de prueba vacías');
+    $queueIds = [$request + 10, $request + 11, $request + 12, $request + 13];
+    $keys[] = 'dispatch:trip_queue';
+    $keys[] = 'ride_requests_queue';
+    $keys[] = 'dispatch:priority_streak';
+    foreach ($queueIds as $i => $id) {
+        $key = 'ride:' . $id . ':matching_experience';
+        $keys[] = $key;
+        $redis->hSet($key, 'started_at', $i < 3 ? $now - 40 - $i : $now);
+        SearchDispatchQueue::queued($redis, $id);
+        $redis->lPush('dispatch:trip_queue', (string)$id);
+    }
+    expectMatching(SearchDispatchQueue::pop($redis) === $queueIds[2], 'Primero la solicitud más antigua');
+    expectMatching(SearchDispatchQueue::pop($redis) === $queueIds[1], 'Segunda solicitud prioritaria');
+    expectMatching(SearchDispatchQueue::pop($redis) === $queueIds[3], 'Turno para la solicitud normal');
+    expectMatching(SearchDispatchQueue::pop($redis) === $queueIds[0], 'Última solicitud pendiente');
+    expectMatching(SearchDispatchQueue::pop($redis) === null, 'Cola agotada');
     echo "OK: búsqueda, ampliación, envío, apertura, idempotencia y vigencia.\n";
 } finally {
     $redis->del(...$keys);

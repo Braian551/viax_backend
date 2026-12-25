@@ -929,6 +929,9 @@ function buildRealtimeSignature(array $trip, ?float $distConductorKm, ?int $eta)
         'search_tick'         => null,
         'search_version'      => $realtimeState['search_experience']['version'] ?? null,
         'active_viewers'      => $realtimeState['search_experience']['active_viewers'] ?? 0,
+        'priority_level'      => $realtimeState['search_experience']['priority_level'] ?? 0,
+        'next_escalation_at'  => $realtimeState['search_experience']['next_escalation_at'] ?? null,
+        'estimated_at'        => $realtimeState['search_experience']['estimated_assignment_at'] ?? null,
     ];
 
     $estado = strtolower(trim((string)($trip['estado'] ?? '')));

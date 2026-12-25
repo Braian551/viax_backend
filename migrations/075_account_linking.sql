@@ -1,5 +1,4 @@
 -- Ejecutar después de 073 y 074. No modifica las relaciones de los usuarios.
-BEGIN;
 ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS password_enabled BOOLEAN;
 UPDATE usuarios SET password_enabled = (COALESCE(auth_provider, 'email') = 'email')
 WHERE password_enabled IS NULL;
@@ -68,4 +67,3 @@ CREATE TABLE IF NOT EXISTS account_password_resets (
     expires_at TIMESTAMPTZ NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_account_password_resets_expiry ON account_password_resets (expires_at);
-COMMIT;

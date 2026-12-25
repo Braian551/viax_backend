@@ -32,7 +32,9 @@ $db->exec("CREATE TABLE usuarios (
     CREATE TABLE mobile_auth_sessions (id BIGSERIAL PRIMARY KEY, user_id BIGINT, revoked_at TIMESTAMPTZ,
         previous_response TEXT, previous_valid_until TIMESTAMPTZ)");
 $db->exec(file_get_contents(__DIR__ . '/../migrations/072_apple_notification_state.sql'));
+$db->beginTransaction();
 $db->exec(file_get_contents(__DIR__ . '/../migrations/075_account_linking.sql'));
+$db->commit();
 
 function checkLink(bool $condition, string $name): void {
     if (!$condition) throw new RuntimeException('Fallo: ' . $name);

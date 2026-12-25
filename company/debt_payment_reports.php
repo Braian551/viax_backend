@@ -15,6 +15,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 require_once '../config/database.php';
+require_once __DIR__ . '/../utils/CommissionDebt.php';
 require_once '../utils/NotificationHelper.php';
 require_once '../utils/Mailer.php';
 require_once '../utils/SensitiveDataCrypto.php';
@@ -287,52 +288,19 @@ try {
 
         $db->beginTransaction();
 
-        // Calcular deuda vigente del ciclo antes de registrar el pago.
-        $stmtAnchor = $db->prepare("SELECT MAX(confirmado_en) AS ultimo_pago_confirmado
-            FROM pagos_comision_reportes
-            WHERE conductor_id = :conductor_id
-              AND estado = 'pagado_confirmado'");
-        $stmtAnchor->execute([':conductor_id' => $conductorId]);
-        $anchorData = $stmtAnchor->fetch(PDO::FETCH_ASSOC) ?: [];
-        $anchorTs = $anchorData['ultimo_pago_confirmado'] ?? null;
-
-        $queryComision = "SELECT COALESCE(SUM(
-                CASE
-                    WHEN vrt.comision_plataforma_valor > 0 THEN vrt.comision_plataforma_valor
-                    WHEN vrt.comision_plataforma_porcentaje > 0 THEN
-                        COALESCE(NULLIF(vrt.precio_final_aplicado, 0), NULLIF(s.precio_final, 0), s.precio_estimado)
-                        * (vrt.comision_plataforma_porcentaje / 100)
-                    ELSE 0
-                END
-            ), 0) AS total_comision
-            FROM solicitudes_servicio s
-            INNER JOIN asignaciones_conductor ac ON s.id = ac.solicitud_id
-            LEFT JOIN viaje_resumen_tracking vrt ON s.id = vrt.solicitud_id
-            WHERE ac.conductor_id = :conductor_id
-              AND s.estado IN ('completada', 'entregado')" . ($anchorTs ? "
-              AND COALESCE(s.completado_en, s.solicitado_en) > :anchor_ts" : "");
-
-        $stmtComision = $db->prepare($queryComision);
-        $paramsComision = [':conductor_id' => $conductorId];
-        if ($anchorTs) {
-            $paramsComision[':anchor_ts'] = $anchorTs;
+        // Serializar confirmaciones del mismo conductor y releer el estado.
+        $lock = $db->prepare("SELECT id FROM usuarios WHERE id = :id FOR UPDATE");
+        $lock->execute([':id' => $conductorId]);
+        $lock = $db->prepare("SELECT estado FROM pagos_comision_reportes WHERE id = :id AND empresa_id = :empresa_id FOR UPDATE");
+        $lock->execute([':id' => $reportId, ':empresa_id' => $empresaId]);
+        if ($lock->fetchColumn() !== 'comprobante_aprobado') {
+            throw new Exception('Solo puedes confirmar reportes aprobados');
         }
-        $stmtComision->execute($paramsComision);
-        $totalComision = floatval($stmtComision->fetch(PDO::FETCH_ASSOC)['total_comision'] ?? 0);
 
-        $queryPagos = "SELECT COALESCE(SUM(monto), 0) AS total_pagado
-            FROM pagos_comision
-            WHERE conductor_id = :conductor_id" . ($anchorTs ? "
-              AND fecha_pago > :anchor_ts" : "");
-        $stmtPagos = $db->prepare($queryPagos);
-        $paramsPagos = [':conductor_id' => $conductorId];
-        if ($anchorTs) {
-            $paramsPagos[':anchor_ts'] = $anchorTs;
-        }
-        $stmtPagos->execute($paramsPagos);
-        $totalPagado = floatval($stmtPagos->fetch(PDO::FETCH_ASSOC)['total_pagado'] ?? 0);
+        // Revalidar la deuda con el mismo cálculo usado por el conductor.
+        $debt = CommissionDebt::summary($db, $conductorId);
+        $deudaVigente = $debt['deuda_actual'];
 
-        $deudaVigente = max(0, $totalComision - $totalPagado);
         if ($deudaVigente <= 0) {
             throw new Exception('No hay deuda pendiente para confirmar en este ciclo');
         }

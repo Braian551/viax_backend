@@ -7,7 +7,7 @@ if ($viaxOrigin !== '' && in_array($viaxOrigin, $viaxAllowedOrigins, true)) {
     header('Vary: Origin');
 }
 header('Access-Control-Allow-Methods: GET, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type, Accept');
+header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
@@ -15,24 +15,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 require_once '../config/database.php';
+require_once __DIR__ . '/../utils/CommissionDebt.php';
 require_once '../utils/NotificationHelper.php';
 require_once '../utils/SensitiveDataCrypto.php';
+require_once __DIR__ . '/../middleware/ConductorAccess.php';
 
-function hasColumn(PDO $db, string $table, string $column): bool
-{
-        $sql = "SELECT 1
-                        FROM information_schema.columns
-                        WHERE table_schema = 'public'
-                            AND table_name = :table
-                            AND column_name = :column
-                        LIMIT 1";
-        $stmt = $db->prepare($sql);
-        $stmt->execute([
-                ':table' => $table,
-                ':column' => $column,
-        ]);
-        return (bool) $stmt->fetchColumn();
-}
 
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     http_response_code(405);
@@ -67,6 +54,7 @@ try {
 
     $database = new Database();
     $db = $database->getConnection();
+    $conductorId = ConductorAccess::requireOwnId($db);
 
     $stmtConductor = $db->prepare("SELECT id, empresa_id, nombre, apellido, email FROM usuarios WHERE id = :id AND tipo_usuario = 'conductor' LIMIT 1");
     $stmtConductor->execute([':id' => $conductorId]);
@@ -81,59 +69,10 @@ try {
         throw new Exception('El conductor no está asociado a una empresa');
     }
 
-    $completedStates = "'completada', 'completado', 'entregado', 'finalizada', 'finalizado'";
-    $hasCompletedAt = hasColumn($db, 'solicitudes_servicio', 'completed_at');
-    $tripDateExpr = $hasCompletedAt
-        ? "COALESCE(s.completed_at, s.completado_en, s.solicitado_en, s.fecha_creacion)"
-        : "COALESCE(s.completado_en, s.solicitado_en, s.fecha_creacion)";
-
-    // Deuda por ciclo: viajes y pagos posteriores al último pago confirmado.
-    $stmtAnchor = $db->prepare("SELECT MAX(confirmado_en) AS ultimo_pago_confirmado
-        FROM pagos_comision_reportes
-        WHERE conductor_id = :conductor_id
-          AND estado = 'pagado_confirmado'");
-    $stmtAnchor->execute([':conductor_id' => $conductorId]);
-    $anchorData = $stmtAnchor->fetch(PDO::FETCH_ASSOC) ?: [];
-    $anchorTs = $anchorData['ultimo_pago_confirmado'] ?? null;
-
-    $queryComisionTotal = "SELECT 
-        COALESCE(SUM(
-            CASE 
-                WHEN vrt.comision_plataforma_valor > 0 THEN vrt.comision_plataforma_valor
-                WHEN vrt.comision_plataforma_porcentaje > 0 THEN 
-                    COALESCE(NULLIF(vrt.precio_final_aplicado, 0), NULLIF(s.precio_final, 0), s.precio_estimado) 
-                    * (vrt.comision_plataforma_porcentaje / 100)
-                ELSE 0
-            END
-        ), 0) as comision_adeudada
-    FROM solicitudes_servicio s
-    INNER JOIN asignaciones_conductor ac ON s.id = ac.solicitud_id
-    LEFT JOIN viaje_resumen_tracking vrt ON s.id = vrt.solicitud_id
-    WHERE ac.conductor_id = :conductor_id
-    AND LOWER(COALESCE(s.estado, '')) IN ($completedStates)" . ($anchorTs ? "
-    AND $tripDateExpr > :anchor_ts" : "");
-
-    $stmtTotal = $db->prepare($queryComisionTotal);
-    $paramsTotal = [':conductor_id' => $conductorId];
-    if ($anchorTs) {
-        $paramsTotal[':anchor_ts'] = $anchorTs;
-    }
-    $stmtTotal->execute($paramsTotal);
-    $totalComision = floatval($stmtTotal->fetch(PDO::FETCH_ASSOC)['comision_adeudada'] ?? 0);
-
-    $queryPagado = "SELECT COALESCE(SUM(monto), 0) AS total_pagado
-        FROM pagos_comision
-        WHERE conductor_id = :conductor_id" . ($anchorTs ? "
-        AND fecha_pago > :anchor_ts" : "");
-    $stmtPagado = $db->prepare($queryPagado);
-    $paramsPagado = [':conductor_id' => $conductorId];
-    if ($anchorTs) {
-        $paramsPagado[':anchor_ts'] = $anchorTs;
-    }
-    $stmtPagado->execute($paramsPagado);
-    $totalPagado = floatval($stmtPagado->fetch(PDO::FETCH_ASSOC)['total_pagado'] ?? 0);
-
-    $deudaActual = max(0, $totalComision - $totalPagado);
+    // La misma deuda se usa al reportar y confirmar el pago.
+    $debt = CommissionDebt::summary($db, $conductorId);
+    $totalPagado = $debt['total_pagado'];
+    $deudaActual = $debt['deuda_actual'];
 
     $stmtConfig = $db->prepare("SELECT banco_codigo, banco_nombre, tipo_cuenta, numero_cuenta, titular_cuenta, documento_titular, referencia_transferencia
                                 FROM empresas_configuracion WHERE empresa_id = :empresa_id LIMIT 1");

@@ -20,6 +20,7 @@ header('Access-Control-Allow-Methods: GET');
 header('Access-Control-Allow-Headers: Content-Type, Accept');
 
 require_once __DIR__ . '/../middleware/ConductorAccess.php';
+require_once __DIR__ . '/../utils/CommissionDebt.php';
 
 if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     http_response_code(405);
@@ -146,16 +147,8 @@ try {
         WHEN vrt.solicitud_id IS NOT NULL THEN COALESCE(($porcentajeComisionEfectivoExpr), 0)
         ELSE 0
     END";
-    $comisionDesdeGananciaExpr = "CASE
-        WHEN ($porcentajeComisionEfectivoExpr) IS NULL OR ($porcentajeComisionEfectivoExpr) >= 100 THEN 0
-        ELSE COALESCE(vrt.ganancia_conductor, 0) * (($porcentajeComisionEfectivoExpr) / NULLIF(100 - ($porcentajeComisionEfectivoExpr), 0))
-    END";
-    $comisionExpr = "CASE
-        WHEN vrt.solicitud_id IS NOT NULL AND ($trackingPctExpr) IS NOT NULL THEN ($precioBaseExpr) * (($trackingPctExpr) / 100)
-        WHEN vrt.comision_plataforma_valor > 0 THEN vrt.comision_plataforma_valor
-        WHEN vrt.solicitud_id IS NOT NULL AND COALESCE(vrt.ganancia_conductor, 0) > 0 AND ($trackingPctExpr) IS NOT NULL THEN $comisionDesdeGananciaExpr
-        ELSE 0
-    END";
+    // El periodo y la deuda usan la comisión histórica guardada en el viaje.
+    $comisionExpr = CommissionDebt::amountExpression();
     $gananciaExpr = "CASE
         WHEN ($precioBaseExpr) > 0 THEN ($precioBaseExpr) - ($comisionExpr)
         WHEN COALESCE(vrt.ganancia_conductor, 0) > 0 THEN vrt.ganancia_conductor
@@ -193,51 +186,10 @@ try {
     $stmt_total->execute();
     $totales = $stmt_total->fetch(PDO::FETCH_ASSOC);
 
-    // Deuda por ciclo: desde el último pago confirmado.
-    // Esto evita que sobrepagos históricos oculten deuda nueva indefinidamente.
-    $stmtAnchor = $db->prepare("SELECT MAX(confirmado_en) AS ultimo_pago_confirmado
-        FROM pagos_comision_reportes
-        WHERE conductor_id = :conductor_id
-          AND estado = 'pagado_confirmado'");
-    $stmtAnchor->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
-    $stmtAnchor->execute();
-    $anchorData = $stmtAnchor->fetch(PDO::FETCH_ASSOC) ?: [];
-    $anchorTs = $anchorData['ultimo_pago_confirmado'] ?? null;
-
-    // Calcular comisión adeudada del ciclo vigente.
-    $query_comision_total = "SELECT 
-        COALESCE(SUM($comisionExpr), 0) as comision_adeudada
-    FROM solicitudes_servicio s
-        INNER JOIN asignaciones_conductor ac ON s.id = ac.solicitud_id
-    LEFT JOIN viaje_resumen_tracking vrt ON s.id = vrt.solicitud_id
-    WHERE ac.conductor_id = :conductor_id
-    AND LOWER(COALESCE(s.estado, '')) IN ($completedStates)" . ($anchorTs ? "
-    AND $tripDateExpr > :anchor_ts" : "");
-    
-    $stmt_comision = $db->prepare($query_comision_total);
-    $stmt_comision->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
-    if ($anchorTs) {
-        $stmt_comision->bindParam(':anchor_ts', $anchorTs, PDO::PARAM_STR);
-    }
-    $stmt_comision->execute();
-    $comision_data = $stmt_comision->fetch(PDO::FETCH_ASSOC);
-
-    // Calcular pagos realizados en el ciclo vigente.
-    $query_pagos = "SELECT COALESCE(SUM(monto), 0) as total_pagado
-        FROM pagos_comision
-        WHERE conductor_id = :conductor_id" . ($anchorTs ? "
-        AND fecha_pago > :anchor_ts" : "");
-    $stmt_pagos = $db->prepare($query_pagos);
-    $stmt_pagos->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
-    if ($anchorTs) {
-        $stmt_pagos->bindParam(':anchor_ts', $anchorTs, PDO::PARAM_STR);
-    }
-    $stmt_pagos->execute();
-    $pagos_data = $stmt_pagos->fetch(PDO::FETCH_ASSOC);
-
-    $comision_total_adeudada = floatval($comision_data['comision_adeudada']);
-    $total_pagado = floatval($pagos_data['total_pagado']);
-    $deuda_real = max(0, $comision_total_adeudada - $total_pagado);
+    // La deuda es independiente del periodo seleccionado para las ganancias.
+    $debt = CommissionDebt::summary($db, $conductor_id);
+    $total_pagado = $debt['total_pagado'];
+    $deuda_real = $debt['deuda_actual'];
 
     // Ganancias por día con comisión real
     $query_diario = "SELECT 

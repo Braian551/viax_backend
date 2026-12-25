@@ -8,22 +8,8 @@
  */
 
 require_once '../config/database.php';
+require_once __DIR__ . '/../utils/CommissionDebt.php';
 
-function hasColumn(PDO $db, string $table, string $column): bool
-{
-        $sql = "SELECT 1
-                        FROM information_schema.columns
-                        WHERE table_schema = 'public'
-                            AND table_name = :table
-                            AND column_name = :column
-                        LIMIT 1";
-        $stmt = $db->prepare($sql);
-        $stmt->execute([
-                ':table' => $table,
-                ':column' => $column,
-        ]);
-        return (bool) $stmt->fetchColumn();
-}
 
 header('Content-Type: application/json');
 $viaxOrigin = trim((string)($_SERVER['HTTP_ORIGIN'] ?? ''));
@@ -53,10 +39,7 @@ try {
     $database = new Database();
     $db = $database->getConnection();
     $completedStates = "'completada', 'completado', 'entregado', 'finalizada', 'finalizado'";
-    $hasCompletedAt = hasColumn($db, 'solicitudes_servicio', 'completed_at');
-    $tripDateExpr = $hasCompletedAt
-        ? "COALESCE(s.completed_at, s.completado_en, s.solicitado_en, s.fecha_creacion)"
-        : "COALESCE(s.completado_en, s.solicitado_en, s.fecha_creacion)";
+
 
     $stmtConductor = $db->prepare("SELECT id, empresa_id FROM usuarios WHERE id = :id AND tipo_usuario = 'conductor' LIMIT 1");
     $stmtConductor->execute([':id' => $conductorId]);
@@ -66,62 +49,11 @@ try {
         throw new Exception('Conductor no encontrado');
     }
 
-    // Deuda por ciclo: desde el último pago confirmado del conductor.
-    $stmtAnchor = $db->prepare("SELECT MAX(confirmado_en) AS ultimo_pago_confirmado
-        FROM pagos_comision_reportes
-        WHERE conductor_id = :conductor_id
-          AND estado = 'pagado_confirmado'");
-    $stmtAnchor->execute([':conductor_id' => $conductorId]);
-    $anchorData = $stmtAnchor->fetch(PDO::FETCH_ASSOC) ?: [];
-    $anchorTs = $anchorData['ultimo_pago_confirmado'] ?? null;
+    $debt = CommissionDebt::summary($db, $conductorId);
+    $totalComision = $debt['total_comision'];
+    $totalPagado = $debt['total_pagado'];
+    $deudaActual = $debt['deuda_actual'];
 
-    $queryResumen = "
-        SELECT
-            COALESCE(comisiones.total_comision, 0) AS total_comision,
-            COALESCE(pagos.total_pagado, 0) AS total_pagado
-        FROM usuarios u
-        LEFT JOIN (
-            SELECT
-                ac.conductor_id,
-                SUM(
-                    CASE
-                        WHEN vrt.comision_plataforma_valor > 0 THEN vrt.comision_plataforma_valor
-                        WHEN vrt.comision_plataforma_porcentaje > 0 THEN
-                            COALESCE(NULLIF(vrt.precio_final_aplicado, 0), NULLIF(s.precio_final, 0), s.precio_estimado)
-                            * (vrt.comision_plataforma_porcentaje / 100)
-                        ELSE 0
-                    END
-                ) AS total_comision
-            FROM solicitudes_servicio s
-            INNER JOIN asignaciones_conductor ac ON s.id = ac.solicitud_id
-            LEFT JOIN viaje_resumen_tracking vrt ON s.id = vrt.solicitud_id
-                        WHERE LOWER(COALESCE(s.estado, '')) IN ($completedStates)
-                            " . ($anchorTs ? "AND $tripDateExpr > :anchor_ts_comisiones" : "") . "
-            GROUP BY ac.conductor_id
-        ) comisiones ON comisiones.conductor_id = u.id
-        LEFT JOIN (
-            SELECT conductor_id, SUM(monto) AS total_pagado
-            FROM pagos_comision
-            " . ($anchorTs ? "WHERE fecha_pago > :anchor_ts_pagos" : "") . "
-            GROUP BY conductor_id
-        ) pagos ON pagos.conductor_id = u.id
-        WHERE u.id = :conductor_id
-        LIMIT 1
-    ";
-
-    $stmtResumen = $db->prepare($queryResumen);
-    $paramsResumen = [':conductor_id' => $conductorId];
-    if ($anchorTs) {
-        $paramsResumen[':anchor_ts_comisiones'] = $anchorTs;
-        $paramsResumen[':anchor_ts_pagos'] = $anchorTs;
-    }
-    $stmtResumen->execute($paramsResumen);
-    $resumen = $stmtResumen->fetch(PDO::FETCH_ASSOC) ?: [];
-
-    $totalComision = floatval($resumen['total_comision'] ?? 0);
-    $totalPagado = floatval($resumen['total_pagado'] ?? 0);
-    $deudaActual = max(0, $totalComision - $totalPagado);
-    
     // Consulta UNION para obtener eventos cronológicos
     // Tipo: 'cargo' (comisión de viaje) o 'abono' (pago realizado)
     

@@ -1117,6 +1117,33 @@ function resolveTrackingValues(array $trip): array
  *     }
  *   }
  */
+/**
+ * Solo comparte la foto autorizada durante una revisión activa de esta solicitud.
+ * Ante errores o ausencia de la migración se conserva el avatar anónimo.
+ */
+function resolveMatchingDriverPhoto(PDO $db, array $trip, array $experience): ?string
+{
+    if (!in_array(strtolower((string)($trip['estado'] ?? '')), ['pendiente', 'requested'], true)
+        || !empty($trip['conductor_id']) || ($experience['phase'] ?? '') !== 'offers_viewed') {
+        return null;
+    }
+    try {
+        $driverId = SearchMatchingExperience::activeViewerId(getRedisConnection(), (int)$trip['id']);
+        if ($driverId <= 0) {
+            return null;
+        }
+        $stmt = $db->prepare(
+            "SELECT foto_perfil FROM usuarios WHERE id = :id AND tipo_usuario = 'conductor'
+             AND compartir_foto_busqueda IS TRUE AND foto_busqueda_autorizada_en IS NOT NULL"
+        );
+        $stmt->execute([':id' => $driverId]);
+        $photo = $stmt->fetchColumn();
+        return is_string($photo) && trim($photo) !== '' ? trim($photo) : null;
+    } catch (Throwable $error) {
+        return null;
+    }
+}
+
 function buildResponse(PDO $db, array $trip, string $signature, int $waitSeconds, ?float $distConductorKm, ?int $eta, bool $includePassenger): array
 {
     $tv = resolveTrackingValues($trip);
@@ -1128,6 +1155,10 @@ function buildResponse(PDO $db, array $trip, string $signature, int $waitSeconds
     $realtimeState = resolveSearchRealtimeState($trip);
     // Los datos personales solo se entregan en conductor tras la asignación.
     $driverChecking = null;
+    $experience = $realtimeState['search_experience'] ?? null;
+    if (!$includePassenger && is_array($experience)) {
+        $experience['matching_driver_photo'] = resolveMatchingDriverPhoto($db, $trip, $experience);
+    }
     $matchingStatus = resolveMatchingStatus($trip, $realtimeState);
     $conductoresCerca = (int)($realtimeState['conductores_cerca'] ?? 0);
     $uiMessage = (string)($realtimeState['ui_message'] ?? '');
@@ -1230,7 +1261,7 @@ function buildResponse(PDO $db, array $trip, string $signature, int $waitSeconds
             'search_mode'                  => $searchMode,
             'matching_status'              => $matchingStatus,
             'driver_checking'              => $driverChecking,
-            'search_experience'            => $realtimeState['search_experience'] ?? null,
+            'search_experience'            => $experience,
             'conductores_cerca'            => $conductoresCerca,
             'ui_message'                   => $uiMessage,
             'origen' => [

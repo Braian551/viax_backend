@@ -185,20 +185,29 @@ LUA, [
         ], 4);
     }
 
-    /** Solo cuenta tarjetas con una oferta vigente y una señal reciente. */
-    private static function activeViewers($redis, int $requestId): int
+    /** Devuelve el conductor con una tarjeta vigente y una señal reciente. */
+    public static function activeViewerId($redis, int $requestId): int
     {
+        if (!$redis || $requestId <= 0) {
+            return 0;
+        }
         $prefix = 'ride:' . $requestId;
         return (int)$redis->eval(<<<'LUA'
 local driver = redis.call('GET', KEYS[1])
 if not driver then return 0 end
 local token = redis.call('GET', KEYS[2] .. driver)
 if not token or redis.call('GET', KEYS[3] .. driver .. ':status') ~= 'pending' then return 0 end
-return redis.call('EXISTS', KEYS[4] .. driver .. ':' .. token)
+if redis.call('EXISTS', KEYS[4] .. driver .. ':' .. token) == 0 then return 0 end
+return tonumber(driver) or 0
 LUA, [
             $prefix . ':current_driver', $prefix . ':offer_ts:',
             $prefix . ':driver:', $prefix . ':view_active:',
         ], 4);
+    }
+
+    private static function activeViewers($redis, int $requestId): int
+    {
+        return self::activeViewerId($redis, $requestId) > 0 ? 1 : 0;
     }
 
     public static function snapshot($redis, int $requestId): ?array

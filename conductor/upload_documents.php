@@ -27,6 +27,17 @@ require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../middleware/ConductorWriteAccess.php';
 require_once __DIR__ . '/../config/R2Service.php';
 
+final class DocumentUploadFailure extends RuntimeException
+{
+    public function __construct(
+        public string $errorCode,
+        string $message,
+        public int $httpStatus
+    ) {
+        parent::__construct($message);
+    }
+}
+
 $response = [
     'success' => false,
     'message' => '',
@@ -35,15 +46,15 @@ $response = [
 
 try {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-        throw new Exception('Método no permitido');
+        throw new DocumentUploadFailure('METHOD_NOT_ALLOWED', 'Método no permitido.', 405);
     }
 
     if (!isset($_FILES['documento']) || $_FILES['documento']['error'] === UPLOAD_ERR_NO_FILE) {
-        throw new Exception('No se recibió ningún archivo');
+        throw new DocumentUploadFailure('FILE_MISSING', 'No se recibió ningún archivo.', 400);
     }
 
     if (!isset($_POST['conductor_id']) || !isset($_POST['tipo_documento'])) {
-        throw new Exception('Faltan parámetros requeridos');
+        throw new DocumentUploadFailure('INVALID_DOCUMENT', 'Faltan datos del documento.', 400);
     }
 
     $conductorId = filter_var($_POST['conductor_id'], FILTER_VALIDATE_INT);
@@ -52,37 +63,39 @@ try {
     $tipoDocumento = $_POST['tipo_documento'];
 
     if (!$conductorId) {
-        throw new Exception('ID de conductor inválido');
+        throw new DocumentUploadFailure('INVALID_DOCUMENT', 'El conductor no es válido.', 400);
     }
 
     $tiposPermitidos = ['licencia', 'soat', 'tecnomecanica', 'tarjeta_propiedad', 'seguro'];
     if (!in_array($tipoDocumento, $tiposPermitidos)) {
-        throw new Exception('Tipo de documento inválido');
+        throw new DocumentUploadFailure('INVALID_DOCUMENT', 'El tipo de documento no es válido.', 400);
     }
 
     $file = $_FILES['documento'];
     $extension = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+    if (in_array($file['error'], [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true)) {
+        throw new DocumentUploadFailure('FILE_TOO_LARGE', 'El archivo supera el tamaño permitido.', 413);
+    }
     if ($file['error'] !== UPLOAD_ERR_OK || !is_uploaded_file($file['tmp_name'])) {
-        throw new Exception('No se pudo recibir el archivo');
+        throw new DocumentUploadFailure('UPLOAD_FAILED', 'No se pudo recibir el archivo.', 400);
     }
     $mimeType = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
     $allowedMime = ['jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png',
         'webp' => 'image/webp', 'pdf' => 'application/pdf'];
     if (($allowedMime[$extension] ?? null) !== $mimeType) {
-        throw new Exception('El contenido del archivo no corresponde a su formato');
+        throw new DocumentUploadFailure('UNSUPPORTED_FORMAT', 'Usa una imagen JPG, PNG, WEBP o un PDF válido.', 415);
     }
     
     // Validar extensiones permitidas (imágenes y PDF)
     $extensionesPermitidas = ['jpg', 'jpeg', 'png', 'webp', 'pdf'];
     if (!in_array($extension, $extensionesPermitidas)) {
-        throw new Exception('Tipo de archivo no permitido. Use: ' . implode(', ', $extensionesPermitidas));
+        throw new DocumentUploadFailure('UNSUPPORTED_FORMAT', 'Usa una imagen JPG, PNG, WEBP o un PDF válido.', 415);
     }
     
     // Validar tamaño máximo (10MB para PDFs, 5MB para imágenes)
     $maxSize = ($extension === 'pdf') ? 10 * 1024 * 1024 : 5 * 1024 * 1024;
     if ($file['size'] > $maxSize) {
-        $maxMB = $maxSize / 1024 / 1024;
-        throw new Exception("El archivo excede el tamaño máximo de {$maxMB}MB");
+        throw new DocumentUploadFailure('FILE_TOO_LARGE', 'El archivo supera el tamaño permitido.', 413);
     }
     
     // Determinar si es imagen o PDF y carpeta correspondiente
@@ -95,11 +108,12 @@ try {
     $filename = "{$carpeta}/documents/{$conductorId}/{$tipoDocumento}_{$timestamp}.{$extension}";
     
     // Subir a R2
-    $r2 = new R2Service();
-    $relativeUrl = $r2->uploadFile($file['tmp_name'], $filename, $mimeType);
-
-    $db = new Database();
-    $db = $db->getConnection();
+    try {
+        $r2 = new R2Service();
+        $relativeUrl = $r2->uploadFile($file['tmp_name'], $filename, $mimeType);
+    } catch (Throwable $e) {
+        throw new DocumentUploadFailure('STORAGE_UNAVAILABLE', 'No se pudo almacenar el documento. Inténtalo de nuevo.', 503);
+    }
     
     $db->beginTransaction();
 
@@ -136,7 +150,7 @@ try {
             $stmt->execute([$relativeUrl, $conductorId]);
         }
         if ($stmt->rowCount() !== 1) {
-            throw new RuntimeException('Guarda primero los datos del vehículo.');
+            throw new DocumentUploadFailure('VEHICLE_REQUIRED', 'Guarda primero los datos del vehículo.', 409);
         }
         ConductorWriteAccess::resetApproval($db, $conductorId);
 
@@ -147,7 +161,7 @@ try {
         if ($historialTieneTipo) {
             $stmt = $db->prepare("INSERT INTO documentos_conductor_historial 
                 (conductor_id, tipo_documento, url_documento, tipo_archivo, nombre_archivo_original, tamanio_archivo, activo, verificado_por_admin) 
-                VALUES (?, ?, ?, ?, ?, ?, 1, 0)");
+                VALUES (?, ?, ?, ?, ?, ?, 1, FALSE)");
             $stmt->execute([
                 $conductorId, 
                 $tipoDocumento, 
@@ -159,7 +173,7 @@ try {
         } else {
             $stmt = $db->prepare("INSERT INTO documentos_conductor_historial 
                 (conductor_id, tipo_documento, url_documento, activo, verificado_por_admin) 
-                VALUES (?, ?, ?, 1, 0)");
+                VALUES (?, ?, ?, 1, FALSE)");
             $stmt->execute([$conductorId, $tipoDocumento, $relativeUrl]);
         }
 
@@ -175,14 +189,21 @@ try {
             'tamanio' => $file['size']
         ];
 
-    } catch (Exception $e) {
-        $db->rollBack();
+    } catch (Throwable $e) {
+        if ($db->inTransaction()) {
+            $db->rollBack();
+        }
         throw $e;
     }
 
-} catch (Exception $e) {
-    http_response_code(400);
-    $response['message'] = $e instanceof PDOException ? 'No pudimos guardar el documento.' : $e->getMessage();
+} catch (DocumentUploadFailure $e) {
+    http_response_code($e->httpStatus);
+    $response['message'] = $e->getMessage();
+    $response['error_code'] = $e->errorCode;
+} catch (Throwable $e) {
+    http_response_code(500);
+    $response['message'] = 'No pudimos guardar el documento. Inténtalo de nuevo.';
+    $response['error_code'] = 'DOCUMENT_SAVE_FAILED';
 }
 
 echo json_encode($response, JSON_UNESCAPED_UNICODE);

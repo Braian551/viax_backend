@@ -535,3 +535,7 @@ almacenamiento para que la aplicación construya la URL del proxy.
 Los cambios de datos del vehículo o licencia y las nuevas cargas de documentos
 reinician la verificación y desactivan la disponibilidad. Guardar datos idénticos
 conserva la aprobación existente.
+
+## Carga de documentos
+
+La carga valida el contenido, el formato y el tamaño del archivo. El historial registra el indicador booleano de verificación por administrador. Los errores devuelven un código estable sin detalles internos del almacenamiento o de la base de datos.

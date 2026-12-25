@@ -6,7 +6,7 @@
  */
 final class SearchMatchingExperience
 {
-    public const SEARCH_TIMEOUT_SECONDS = 180;
+    public const SEARCH_TIMEOUT_SECONDS = 600;
     private const TTL = 3600;
 
     private static function key(int $requestId): string
@@ -200,6 +200,10 @@ LUA, [
         }
         return [
             'version' => (int)($data['version'] ?? 0),
+            'lifecycle_phase' => $data['lifecycle_phase'] ?? 'initial',
+            'authorization_required' => ($data['lifecycle_phase'] ?? '') === 'authorization_required',
+            'authorized_until' => (int)($data['authorized_until'] ?? 0),
+            'server_time' => time(),
             'round' => (int)($data['round'] ?? 0),
             'phase' => $phase,
             'candidate_count' => isset($data['candidate_count']) ? (int)$data['candidate_count'] : null,

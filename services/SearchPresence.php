@@ -19,6 +19,12 @@ final class SearchPresence
             return;
         }
         try {
+            // Las búsquedas gestionadas vencen según el servidor, aunque la app esté cerrada.
+            $deadline = $redis->hGet('ride:' . $id . ':matching_experience', 'expires_at');
+            if (is_numeric($deadline)) {
+                $redis->zAdd(self::KEY, (int)$deadline, (string)$id);
+                return;
+            }
             // Una búsqueda que se está cerrando no puede renovar su plazo.
             $redis->eval(<<<'LUA'
                 if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
@@ -51,6 +57,12 @@ final class SearchPresence
         foreach ($ids as $rawId) {
             $id = (int)$rawId;
             $lock = self::LOCK_PREFIX . $id;
+            $deadline = $redis->hGet('ride:' . $id . ':matching_experience', 'expires_at');
+            if (is_numeric($deadline) && (int)$deadline > time()) {
+                $redis->zAdd(self::KEY, (int)$deadline, (string)$id);
+                $redis->del($lock);
+                continue;
+            }
             try {
                 // La condición de estado protege una aceptación simultánea.
                 $stmt = $db->prepare(<<<'SQL'

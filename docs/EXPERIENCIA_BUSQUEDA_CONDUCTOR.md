@@ -27,3 +27,13 @@ Las solicitudes gestionadas se registran antes de entrar en la cola. La lista mo
 `scripts/test_search_matching_experience.php` comprueba los scripts Redis, las rondas, el envío, la apertura, la idempotencia y la vigencia. Requiere `redis-cli` y `VIAX_TEST_REDIS_SOCKET` apuntando a un Redis local aislado por socket Unix.
 
 La concurrencia de asignaciones, los permisos HTTP y el flujo completo requieren una base de datos de pruebas y clientes móviles. No se validan mediante esta prueba aislada.
+
+## Duración de búsqueda
+
+
+La búsqueda inicial dura 300 segundos. Entre 300 y 480 segundos continúa
+automáticamente si hubo candidatos elegibles recientemente. Sin esa actividad
+se solicita autorización para continuar hasta 480 segundos. A partir de 480
+segundos se requiere autorización para buscar hasta el máximo de 600 segundos.
+El servidor conserva el inicio y el límite absoluto aunque se cierre la app.
+La autorización se registra mediante `user/authorize_search_extension.php`.

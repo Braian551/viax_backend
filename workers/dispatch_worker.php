@@ -10,6 +10,7 @@ require_once __DIR__ . '/../services/trip_state_machine.php';
 require_once __DIR__ . '/../services/RealtimeEventPublisher.php';
 require_once __DIR__ . '/../services/SearchPresence.php';
 require_once __DIR__ . '/../services/SearchMatchingExperience.php';
+require_once __DIR__ . '/../services/SearchLifecycle.php';
 require_once __DIR__ . '/../services/SearchRadiusPolicy.php';
 require_once __DIR__ . '/../utils/TripOfferPushQueue.php';
 
@@ -875,6 +876,7 @@ while (true) {
         $searchStartMs = nowMs();
         $rankedAll = buildRankedDrivers($db, $ride, $searchRadiusKm);
         $rankedAll = filterEligibleOffers($redis, $requestId, $rankedAll, false);
+        SearchLifecycle::observe($redis, $requestId, count($rankedAll) > 0);
         $searchLatencyMs = max(0, nowMs() - $searchStartMs);
         $searchLatencyTotalMs += $searchLatencyMs;
         $searchAttempts++;
@@ -902,7 +904,8 @@ while (true) {
         $redis->setex('ride:' . $requestId . ':drivers_queue', 600, $driversQueuePayload);
         $redis->expire('trip:offered_drivers:' . $requestId, 600);
 
-        while (!$accepted && time() < $dispatchDeadline && $offersSentForTrip < MAX_OFFERS_PER_TRIP) {
+        $previousLifecycle = null;
+        while (!$accepted && time() < $dispatchDeadline) {
             expireSearchesPeriodically($db, $redis);
             if (time() >= $nextStateCheck) {
                 $currentRide = fetchRideRequest($db, $requestId);
@@ -913,7 +916,28 @@ while (true) {
                 $nextStateCheck = time() + 2;
             }
             refreshTripProcessLock($redis, $requestId);
-            $ignoreRejectedDrivers = shouldIgnoreRejectedDrivers($ride);
+            $lifecycle = SearchLifecycle::update($redis, $requestId);
+            if ($lifecycle === 'authorization_required') {
+                // Durante el tramo automático se siguen detectando conductores nuevos.
+                if (time() - $searchStartedAt < SearchLifecycle::EXTENDED) {
+                    $newCandidates = filterEligibleOffers(
+                        $redis, $requestId, buildRankedDrivers($db, $ride, $searchRadiusKm), false
+                    );
+                    SearchLifecycle::observe($redis, $requestId, count($newCandidates) > 0);
+                    if ($newCandidates) {
+                        continue;
+                    }
+                }
+                // Mantener la solicitud activa sin enviar ofertas hasta recibir autorización.
+                if ($lifecycle !== $previousLifecycle) {
+                    publishMatchingExperience($requestId, $ride, 'authorization_required');
+                }
+                $previousLifecycle = $lifecycle;
+                sleep(2);
+                continue;
+            }
+            $previousLifecycle = $lifecycle;
+            $ignoreRejectedDrivers = false;
 
             if ($offerCursor >= count($rankedAll)) {
                 // La ampliación depende del tiempo, incluso si no hay candidatos.
@@ -927,6 +951,7 @@ while (true) {
                 $searchStartMs = nowMs();
                 $rankedAll = buildRankedDrivers($db, $ride, $retryRadiusKm);
                 $rankedAll = filterEligibleOffers($redis, $requestId, $rankedAll, $ignoreRejectedDrivers);
+                SearchLifecycle::observe($redis, $requestId, count($rankedAll) > 0);
                 $searchLatencyMs = max(0, nowMs() - $searchStartMs);
                 $searchLatencyTotalMs += $searchLatencyMs;
                 $searchAttempts++;
@@ -964,8 +989,7 @@ while (true) {
                 setMatchingStatus($redis, $requestId, $ignoreRejectedDrivers ? 'search_expanded' : 'searching', 120);
             }
 
-            $remainingOffers = MAX_OFFERS_PER_TRIP - $offersSentForTrip;
-            $batch = array_slice($rankedAll, $offerCursor, min(OFFER_BATCH_SIZE, $remainingOffers));
+            $batch = array_slice($rankedAll, $offerCursor, OFFER_BATCH_SIZE);
             $offerCursor += count($batch);
             $offeredDriverIds = [];
 
@@ -973,9 +997,6 @@ while (true) {
                 $driverId = (int)$candidate['driver_id'];
                 if ($driverId <= 0) {
                     continue;
-                }
-                if ($offersSentForTrip >= MAX_OFFERS_PER_TRIP) {
-                    break;
                 }
 
                 if (!DriverGeoService::isDriverAvailable($redis, $driverId, $cityId)) {
@@ -1079,10 +1100,7 @@ while (true) {
         }
 
         if (!$accepted && !$assignedElsewhere) {
-            if ($offersSentForTrip >= MAX_OFFERS_PER_TRIP) {
-                $redis->incr('metrics:dispatch_cancelled_max_offers');
-                setMatchingStatus($redis, $requestId, 'exhausted', 180);
-            } elseif (time() >= $dispatchDeadline) {
+            if (time() >= $dispatchDeadline) {
                 $redis->incr('metrics:dispatch_expired');
                 setMatchingStatus($redis, $requestId, 'timeout', 180);
             } else {

@@ -36,6 +36,7 @@ require_once __DIR__ . '/../services/pricing_service.php';
 require_once __DIR__ . '/../services/upfront_pricing_service.php';
 require_once __DIR__ . '/../services/places_search_service.php';
 require_once __DIR__ . '/../services/DispatchServicePublisher.php';
+require_once __DIR__ . '/../services/SearchMatchingExperience.php';
 
 /** Valida coordenadas geográficas para evitar payloads corruptos. */
 function isValidCoordinate(float $lat, float $lng): bool
@@ -825,6 +826,8 @@ try {
     try {
         $redis = Cache::redis();
         if ($redis) {
+            // Registrar la búsqueda antes de publicar la solicitud al trabajador.
+            SearchMatchingExperience::start($redis, (int)$solicitudId, time() + SearchMatchingExperience::SEARCH_TIMEOUT_SECONDS);
             $redis->lPush('dispatch:trip_queue', (string)$solicitudId);
             $redis->lPush('ride_requests_queue', (string)$solicitudId);
             $redis->setex('ride:' . $solicitudId . ':radius', 600, '2');

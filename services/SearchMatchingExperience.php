@@ -6,11 +6,17 @@
  */
 final class SearchMatchingExperience
 {
+    public const SEARCH_TIMEOUT_SECONDS = 180;
     private const TTL = 3600;
 
     private static function key(int $requestId): string
     {
         return 'ride:' . $requestId . ':matching_experience';
+    }
+
+    public static function isManaged($redis, int $requestId): bool
+    {
+        return $redis && $requestId > 0 && (bool)$redis->exists(self::key($requestId));
     }
 
     public static function start($redis, int $requestId, int $deadline): int
@@ -91,10 +97,27 @@ local status = redis.call('GET', KEYS[2])
 local token = redis.call('GET', KEYS[3])
 if current ~= ARGV[1] or status ~= 'pending' or token ~= ARGV[2] then return 0 end
 if redis.call('TTL', KEYS[2]) <= 0 then return 0 end
-if redis.call('EXISTS', KEYS[4]) == 1 then return 1 end
+local active = redis.call('EXISTS', KEYS[7])
+if redis.call('EXISTS', KEYS[4]) == 1 then
+    redis.call('SET', KEYS[7], '1', 'EX', 12)
+    local added = redis.call('SADD', KEYS[8], ARGV[1])
+    redis.call('EXPIRE', KEYS[8], 3600)
+    if added == 1 then redis.call('HINCRBY', KEYS[5], 'viewers_count', 1) end
+    if active == 0 or added == 1 then
+        redis.call('HSET', KEYS[5], 'phase', 'offers_viewed')
+        redis.call('HINCRBY', KEYS[5], 'version', 1)
+        return 3
+    end
+    return 1
+end
 if not redis.call('SET', KEYS[6], '1', 'NX', 'EX', 1) then return -1 end
 local now = redis.call('TIME')
 redis.call('SET', KEYS[4], now[1], 'EX', 3600)
+redis.call('SET', KEYS[7], '1', 'EX', 12)
+if redis.call('SADD', KEYS[8], ARGV[1]) == 1 then
+    redis.call('HINCRBY', KEYS[5], 'viewers_count', 1)
+end
+redis.call('EXPIRE', KEYS[8], 3600)
 redis.call('HSET', KEYS[5], 'phase', 'offers_viewed')
 redis.call('HINCRBY', KEYS[5], 'offers_viewed', 1)
 redis.call('HINCRBY', KEYS[5], 'version', 1)
@@ -108,9 +131,48 @@ LUA;
             $prefix . ':view:' . $driverId . ':' . $offerId,
             self::key($requestId),
             'driver:' . $driverId . ':view_rate',
+            $prefix . ':view_active:' . $driverId . ':' . $offerId,
+            $prefix . ':viewers',
             (string)$driverId,
             $offerId,
-        ], 6);
+        ], 8);
+    }
+
+    /** Retira la presencia al cerrar la tarjeta. La concesión también vence sola. */
+    public static function closeView($redis, int $requestId, int $driverId, string $offerId): int
+    {
+        $prefix = 'ride:' . $requestId;
+        return (int)$redis->eval(<<<'LUA'
+if redis.call('GET', KEYS[1]) ~= ARGV[1] or redis.call('GET', KEYS[2]) ~= ARGV[2] then
+    return 0
+end
+if redis.call('DEL', KEYS[3]) == 0 then return 0 end
+redis.call('HINCRBY', KEYS[4], 'version', 1)
+return 1
+LUA, [
+            $prefix . ':current_driver',
+            $prefix . ':offer_ts:' . $driverId,
+            $prefix . ':view_active:' . $driverId . ':' . $offerId,
+            self::key($requestId),
+            (string)$driverId,
+            $offerId,
+        ], 4);
+    }
+
+    /** Solo cuenta tarjetas con una oferta vigente y una señal reciente. */
+    private static function activeViewers($redis, int $requestId): int
+    {
+        $prefix = 'ride:' . $requestId;
+        return (int)$redis->eval(<<<'LUA'
+local driver = redis.call('GET', KEYS[1])
+if not driver then return 0 end
+local token = redis.call('GET', KEYS[2] .. driver)
+if not token or redis.call('GET', KEYS[3] .. driver .. ':status') ~= 'pending' then return 0 end
+return redis.call('EXISTS', KEYS[4] .. driver .. ':' .. token)
+LUA, [
+            $prefix . ':current_driver', $prefix . ':offer_ts:',
+            $prefix . ':driver:', $prefix . ':view_active:',
+        ], 4);
     }
 
     public static function snapshot($redis, int $requestId): ?array
@@ -122,13 +184,23 @@ LUA;
         if (!is_array($data) || !isset($data['started_at'], $data['expires_at'])) {
             return null;
         }
+        $activeViewers = self::activeViewers($redis, $requestId);
+        $phase = (string)($data['phase'] ?? 'searching');
+        // Una señal vencida nunca debe presentarse como una revisión activa.
+        if ($activeViewers > 0) {
+            $phase = 'offers_viewed';
+        } elseif ($phase === 'offers_viewed') {
+            $phase = 'offers_dispatched';
+        }
         return [
             'version' => (int)($data['version'] ?? 0),
             'round' => (int)($data['round'] ?? 0),
-            'phase' => (string)($data['phase'] ?? 'searching'),
+            'phase' => $phase,
             'candidate_count' => isset($data['candidate_count']) ? (int)$data['candidate_count'] : null,
             'offers_sent' => (int)($data['offers_sent'] ?? 0),
             'offers_viewed' => (int)($data['offers_viewed'] ?? 0),
+            'viewers_count' => (int)($data['viewers_count'] ?? 0),
+            'active_viewers' => $activeViewers,
             'radius_km' => isset($data['radius_km']) ? (float)$data['radius_km'] : null,
             'max_radius_km' => isset($data['max_radius_km']) ? (float)$data['max_radius_km'] : null,
             'started_at' => (int)$data['started_at'],

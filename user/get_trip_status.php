@@ -928,6 +928,7 @@ function buildRealtimeSignature(array $trip, ?float $distConductorKm, ?int $eta)
         'ui_message'          => (string)($realtimeState['ui_message'] ?? ''),
         'search_tick'         => null,
         'search_version'      => $realtimeState['search_experience']['version'] ?? null,
+        'active_viewers'      => $realtimeState['search_experience']['active_viewers'] ?? 0,
     ];
 
     $estado = strtolower(trim((string)($trip['estado'] ?? '')));

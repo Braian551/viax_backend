@@ -29,6 +29,7 @@ require_once __DIR__ . '/../middleware/TripAccess.php';
 require_once '../core/Cache.php';
 require_once '../services/driver_service.php';
 require_once '../services/upfront_pricing_service.php';
+require_once __DIR__ . '/../services/SearchMatchingExperience.php';
 
 function conductorPendingLegacyColumnExists(PDO $db, string $tableName, string $columnName): bool
 {
@@ -232,6 +233,11 @@ try {
             $solicitudes = array_values(array_filter($solicitudes, static function (array $solicitud) use ($redis, $conductorId): bool {
                 $rideId = isset($solicitud['id']) ? (int)$solicitud['id'] : 0;
                 if ($rideId <= 0) {
+                    return false;
+                }
+
+                // Esta pantalla antigua no confirma aperturas de ofertas dirigidas.
+                if (SearchMatchingExperience::isManaged($redis, $rideId)) {
                     return false;
                 }
 

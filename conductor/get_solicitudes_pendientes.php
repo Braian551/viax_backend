@@ -329,10 +329,13 @@ try {
         AND (s.empresa_id IS NULL OR s.empresa_id = ?)))";
     }
     
-    // Orden: Primero favoritos, luego por score de confianza, finalmente por distancia
+    // Las ofertas dirigidas deben entrar en el límite antes de ordenar las demás.
+    $directedOrder = empty($directedIds) ? '' :
+        'CASE WHEN s.id IN (' . implode(',', array_map('intval', $directedIds)) . ') THEN 0 ELSE 1 END, ';
+    // Después se priorizan favoritos, confianza y distancia.
     if ($includeConfianza) {
         $queryBase .= "
-        ORDER BY 
+        ORDER BY " . $directedOrder . "
             es_favorito DESC,
             score_total DESC,
             distancia_conductor_origen ASC,
@@ -340,7 +343,7 @@ try {
         LIMIT 10";
     } else {
         $queryBase .= "
-        ORDER BY distancia_conductor_origen ASC, COALESCE(s.solicitado_en, s.fecha_creacion) ASC
+        ORDER BY " . $directedOrder . "distancia_conductor_origen ASC, COALESCE(s.solicitado_en, s.fecha_creacion) ASC
         LIMIT 10";
     }
     
@@ -390,6 +393,12 @@ try {
             $solicitudes = array_values(array_filter($solicitudes, static function (array $solicitud) use ($redis, $conductorId): bool {
                 $rideId = isset($solicitud['id']) ? (int)$solicitud['id'] : 0;
                 if ($rideId <= 0) {
+                    return false;
+                }
+
+                // Una búsqueda gestionada solo muestra la oferta dirigida vigente.
+                if (SearchMatchingExperience::isManaged($redis, $rideId)
+                    && SearchMatchingExperience::activeOffer($redis, $rideId, $conductorId) === null) {
                     return false;
                 }
 

@@ -27,7 +27,13 @@ try {
     $input = json_decode(file_get_contents('php://input'), true);
     $db = (new Database())->getConnection();
     $driverId = TripAccess::requireDriver($db, is_array($input) ? $input : []);
-    TripAccess::requireDriverEnabled($db, $driverId, true);
+    $action = (string)($input['action'] ?? 'view');
+    if (!in_array($action, ['view', 'close'], true)) {
+        sendJsonResponse(false, 'Acción no válida.', [], 400);
+    }
+    if ($action === 'view') {
+        TripAccess::requireDriverEnabled($db, $driverId, true);
+    }
     $requestId = filter_var($input['solicitud_id'] ?? null, FILTER_VALIDATE_INT, [
         'options' => ['min_range' => 1],
     ]);
@@ -50,6 +56,19 @@ LUA, ['driver:' . $driverId . ':offer_view_requests'], 1);
         sendJsonResponse(false, 'Demasiadas solicitudes.', [], 429);
     }
 
+    if ($action === 'close') {
+        $closed = SearchMatchingExperience::closeView($redis, $requestId, $driverId, $offerId);
+        if ($closed === 1) {
+            $stmt = $db->prepare('SELECT cliente_id FROM solicitudes_servicio WHERE id = :id');
+            $stmt->execute([':id' => $requestId]);
+            $customerId = $stmt->fetchColumn();
+            if ($customerId !== false) {
+                RealtimeEventPublisher::searchStatusChanged($requestId, (int)$customerId, 'offers_dispatched');
+            }
+        }
+        sendJsonResponse(true, 'Visualización cerrada.');
+    }
+
     $stmt = $db->prepare(<<<'SQL'
 SELECT cliente_id FROM solicitudes_servicio s
 WHERE s.id = :id AND LOWER(s.estado) IN ('pendiente', 'requested')
@@ -70,7 +89,7 @@ SQL);
     if ($result < 0) {
         sendJsonResponse(false, 'Intenta nuevamente más tarde.', [], 429);
     }
-    if ($result === 2) {
+    if ($result === 2 || $result === 3) {
         RealtimeEventPublisher::searchStatusChanged($requestId, (int)$customerId, 'offers_viewed');
     }
     sendJsonResponse(true, 'Visualización registrada.');

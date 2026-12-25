@@ -60,10 +60,13 @@ $keys = [
     $prefix . ':matching_experience', $prefix . ':current_driver',
     $prefix . ':driver:' . $driver . ':status', $prefix . ':offer_ts:' . $driver,
     $prefix . ':view:' . $driver . ':' . $token, 'driver:' . $driver . ':view_rate',
+    $prefix . ':view_active:' . $driver . ':' . $token, $prefix . ':viewers',
 ];
 
 try {
+    expectMatching(!SearchMatchingExperience::isManaged($redis, $request), 'Solicitud antigua');
     SearchMatchingExperience::start($redis, $request, time() + 180);
+    expectMatching(SearchMatchingExperience::isManaged($redis, $request), 'Solicitud gestionada');
     expectMatching(SearchMatchingExperience::search($redis, $request, 8, 10, 0, 'searching'), 'Primera ronda');
     $initial = SearchMatchingExperience::snapshot($redis, $request);
     expectMatching($initial['candidate_count'] === 0 && $initial['offers_viewed'] === 0, 'Búsqueda sin candidatos');
@@ -83,6 +86,13 @@ try {
     expectMatching(SearchMatchingExperience::viewed($redis, $request, $driver, $token) === 1, 'Apertura idempotente');
     $viewed = SearchMatchingExperience::snapshot($redis, $request);
     expectMatching($viewed['offers_sent'] === 1 && $viewed['offers_viewed'] === 1, 'Contadores');
+    expectMatching($viewed['viewers_count'] === 1 && $viewed['active_viewers'] === 1, 'Vista activa');
+    expectMatching(SearchMatchingExperience::closeView($redis, $request, $driver, $token) === 1, 'Cierre de vista');
+    $closed = SearchMatchingExperience::snapshot($redis, $request);
+    expectMatching($closed['active_viewers'] === 0 && $closed['viewers_count'] === 1, 'Historial tras cierre');
+    expectMatching(SearchMatchingExperience::viewed($redis, $request, $driver, $token) === 3, 'Reapertura sin duplicados');
+    $redis->del($keys[6]);
+    expectMatching(SearchMatchingExperience::snapshot($redis, $request)['active_viewers'] === 0, 'Señal vencida');
     expectMatching($viewed['version'] > $expanded['version'], 'Versión creciente');
     $redis->set($keys[2], 'rejected', 'EX', 25);
     expectMatching(SearchMatchingExperience::viewed($redis, $request, $driver, $token) === 0, 'Oferta rechazada');

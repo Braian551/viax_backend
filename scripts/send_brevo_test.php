@@ -18,7 +18,9 @@ try {
         $result = $event;
     });
     $html = EmailTemplate::wrap('<p>Este mensaje confirma la configuración de correo de VIAX.</p>');
-    $provider->send($recipient, 'Prueba autorizada', 'Prueba de correo VIAX', $html);
+    if (!$provider->send($recipient, 'Prueba autorizada', 'Prueba de correo VIAX', $html)) {
+        throw new RuntimeException('El envío de prueba fue suprimido.');
+    }
     echo json_encode($result, JSON_UNESCAPED_SLASHES) . PHP_EOL;
 } catch (Throwable $error) {
     fwrite(STDERR, 'No se pudo completar el envío de prueba. ' . get_class($error) . PHP_EOL);

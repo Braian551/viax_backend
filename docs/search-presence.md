@@ -1,6 +1,6 @@
 # Presencia de búsqueda de viajes
 
-El cliente móvil puede enviar `search_presence=1` al consultar `user/get_trip_status.php`. Solo el cliente autenticado propietario renueva el plazo de su solicitud pendiente. El plazo de 90 segundos se almacena en Redis.
+Al crear la solicitud, el cliente móvil envía `search_presence=true` para registrar el plazo inicial. Durante la búsqueda puede enviar `search_presence=1` al consultar `user/get_trip_status.php`. Solo el cliente autenticado propietario renueva el plazo de su solicitud pendiente. El plazo de 90 segundos se almacena en Redis.
 
 El worker de despacho revisa periódicamente los plazos vencidos y cancela únicamente solicitudes que continúen pendientes y sin una asignación activa. Publica el cambio por el canal habitual. El proceso requiere Redis y el worker de despacho en ejecución.
 

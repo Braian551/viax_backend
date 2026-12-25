@@ -593,6 +593,12 @@ try {
     
     // Confirmar transacción
     $db->commit();
+
+    // Registrar la presencia antes de responder para cubrir cierres durante la creación.
+    if (($data['search_presence'] ?? false) === true) {
+        require_once __DIR__ . '/../services/SearchPresence.php';
+        SearchPresence::touch((int)$solicitudId);
+    }
     
     // Cache temporal de solicitud para flujo realtime/matching.
     try {

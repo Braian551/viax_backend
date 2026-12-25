@@ -49,6 +49,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 require_once __DIR__ . '/../config/app.php';
 require_once __DIR__ . '/../conductor/tracking/tracking_schema_helpers.php';
 require_once __DIR__ . '/../services/pricing_service.php';
+require_once __DIR__ . '/../services/SearchMatchingExperience.php';
 
 const UI_ROTATION_SEC = 5;
 
@@ -633,19 +634,19 @@ function resolveSearchRealtimeState(array $trip): array
             }
         }
 
-        $viewingCountRaw = $redis->lLen(driversViewingListKey($requestId));
-        if (is_numeric($viewingCountRaw)) {
-            $snapshot['conductores_cerca'] = max(0, (int)$viewingCountRaw);
-        }
+        $experience = SearchMatchingExperience::snapshot($redis, $requestId);
+        $snapshot['search_experience'] = $experience;
+        $snapshot['conductores_cerca'] = (int)($experience['candidate_count'] ?? 0);
 
-        if ((int)$snapshot['current_driver_id'] > 0) {
-            $snapshot['conductores_cerca'] = max(1, (int)$snapshot['conductores_cerca']);
-        }
-
-        $uiMessageRaw = $redis->get('ride:' . $requestId . ':ui_message');
-        if (is_string($uiMessageRaw) && trim($uiMessageRaw) !== '') {
-            $snapshot['ui_message'] = trim($uiMessageRaw);
-        }
+        // Los mensajes previos a la asignación no incluyen datos personales.
+        $snapshot['ui_message'] = match ($experience['phase'] ?? 'searching') {
+            'candidates_found' => 'Encontramos conductores cerca',
+            'offers_dispatched' => 'Solicitud enviada',
+            'offers_viewed' => 'Un conductor ha visto tu solicitud',
+            'expanding_search' => 'Buscando en una zona más amplia',
+            'limited_availability' => 'Seguimos buscando para ti',
+            default => 'Buscando tu conductor',
+        };
     } catch (Throwable $e) {
         return $snapshot;
     }
@@ -926,6 +927,7 @@ function buildRealtimeSignature(array $trip, ?float $distConductorKm, ?int $eta)
         'conductores_cerca'   => (int)($realtimeState['conductores_cerca'] ?? 0),
         'ui_message'          => (string)($realtimeState['ui_message'] ?? ''),
         'search_tick'         => null,
+        'search_version'      => $realtimeState['search_experience']['version'] ?? null,
     ];
 
     $estado = strtolower(trim((string)($trip['estado'] ?? '')));
@@ -1120,7 +1122,8 @@ function buildResponse(PDO $db, array $trip, string $signature, int $waitSeconds
     }
     $searchMode = resolveSearchMode($trip);
     $realtimeState = resolveSearchRealtimeState($trip);
-    $driverChecking = resolveDriverChecking($db, $trip, $realtimeState);
+    // Los datos personales solo se entregan en conductor tras la asignación.
+    $driverChecking = null;
     $matchingStatus = resolveMatchingStatus($trip, $realtimeState);
     $conductoresCerca = (int)($realtimeState['conductores_cerca'] ?? 0);
     $uiMessage = (string)($realtimeState['ui_message'] ?? '');
@@ -1223,6 +1226,7 @@ function buildResponse(PDO $db, array $trip, string $signature, int $waitSeconds
             'search_mode'                  => $searchMode,
             'matching_status'              => $matchingStatus,
             'driver_checking'              => $driverChecking,
+            'search_experience'            => $realtimeState['search_experience'] ?? null,
             'conductores_cerca'            => $conductoresCerca,
             'ui_message'                   => $uiMessage,
             'origen' => [

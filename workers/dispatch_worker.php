@@ -9,6 +9,7 @@ require_once __DIR__ . '/../services/driver_service.php';
 require_once __DIR__ . '/../services/trip_state_machine.php';
 require_once __DIR__ . '/../services/RealtimeEventPublisher.php';
 require_once __DIR__ . '/../services/SearchPresence.php';
+require_once __DIR__ . '/../services/SearchMatchingExperience.php';
 require_once __DIR__ . '/../utils/TripOfferPushQueue.php';
 
 const DISPATCH_QUEUE_KEY = 'dispatch:trip_queue';
@@ -130,57 +131,44 @@ function isRequestStillPending(array $ride): bool
 
 function buildRankedDrivers(PDO $db, array $ride, float $radiusKm): array
 {
-    $redis = Cache::redis();
-    $lat = (float)$ride['latitud_recogida'];
-    $lng = (float)$ride['longitud_recogida'];
-    $cityId = DriverGeoService::getCityIdFromCoordinates($lat, $lng);
-    $gridId = DriverGeoService::gridIdForCoordinates($lat, $lng);
-    $zoneGridId = 'c' . $cityId . ':' . $gridId;
-
-    if ($redis) {
-        $zoneKey = 'dispatch:zone_drivers:' . $zoneGridId;
-        $cached = $redis->zRevRange($zoneKey, 0, 19, true);
-        if (!is_array($cached) || empty($cached)) {
-            // Fallback para claves previas sin ciudad.
-            $cached = $redis->zRevRange('dispatch:zone_drivers:' . $gridId, 0, 19, true);
-        }
-        if (is_array($cached) && !empty($cached)) {
-            $cachedIds = [];
-            foreach ($cached as $driverId => $score) {
-                $id = (int)$driverId;
-                if ($id > 0) {
-                    $cachedIds[] = $id;
-                }
-            }
-
-            if (!empty($cachedIds)) {
-                $redis->incr('metrics:zone_cache_hit');
-                $redis->incr('metrics:dispatch_cache_hits');
-                return RideMatchingService::rankCandidatesFromIds(
-                    $db,
-                    $lat,
-                    $lng,
-                    $cachedIds,
-                    20,
-                    (string)($ride['tipo_vehiculo'] ?? 'moto'),
-                    isset($ride['empresa_id']) ? (int)$ride['empresa_id'] : null
-                );
-            }
-        }
-
-        $redis->incr('metrics:zone_cache_miss');
-        $redis->incr('metrics:dispatch_cache_misses');
-    }
-
+    // La búsqueda geográfica respeta el radio y los bloqueos del pasajero.
     return RideMatchingService::rankCandidates(
         $db,
-        $lat,
-        $lng,
+        (float)$ride['latitud_recogida'],
+        (float)$ride['longitud_recogida'],
         $radiusKm,
         20,
         (string)($ride['tipo_vehiculo'] ?? 'moto'),
-        isset($ride['empresa_id']) ? (int)$ride['empresa_id'] : null
+        isset($ride['empresa_id']) ? (int)$ride['empresa_id'] : null,
+        (int)($ride['cliente_id'] ?? 0)
     );
+}
+
+/** Excluye ofertas que el trabajador no puede enviar en esta ronda. */
+/** El evento despierta al cliente, que recupera el estado autenticado por HTTP. */
+function publishMatchingExperience(int $requestId, array $ride, string $phase): void
+{
+    $customerId = (int)($ride['cliente_id'] ?? 0);
+    if ($customerId > 0) {
+        RealtimeEventPublisher::searchStatusChanged($requestId, $customerId, $phase);
+    }
+}
+
+function filterEligibleOffers($redis, int $requestId, array $ranked, bool $allowRetry): array
+{
+    return array_values(array_filter($ranked, static function (array $candidate) use ($redis, $requestId, $allowRetry): bool {
+        $id = (int)($candidate['driver_id'] ?? 0);
+        if ($id <= 0 || $redis->exists('driver:cooldown:' . $id)
+            || $redis->exists('driver_offer_lock:' . $id)) {
+            return false;
+        }
+        $offered = $redis->sIsMember('trip:offered_drivers:' . $requestId, (string)$id);
+        $rejected = $redis->sIsMember(rejectedDriversKey($requestId), (string)$id);
+        if (!$allowRetry && ($offered || $rejected)) {
+            return false;
+        }
+        return !$offered || !$redis->exists('ride:' . $requestId . ':fallback_retry_gate:' . $id);
+    }));
 }
 
 function setDriverCooldown($redis, int $driverId, int $ttl = DRIVER_COOLDOWN_SEC): void
@@ -602,9 +590,6 @@ function tryOfferDriver($redis, int $requestId, int $driverId, bool $ignoreRejec
     $rejectedAsStrings = array_map(static fn($value) => (string)$value, $rejectedDrivers);
     $isRejectedDriver = in_array((string)$driverId, $rejectedAsStrings, true);
 
-    error_log('REJECTED_DRIVERS ride ' . $requestId . ': ' . json_encode(array_values($rejectedAsStrings), JSON_UNESCAPED_UNICODE));
-    error_log('DRIVER ' . $driverId . ' filtrado: ' . ($isRejectedDriver ? 'SI' : 'NO'));
-
     if (!$ignoreRejectedDrivers && $isRejectedDriver) {
         return false;
     }
@@ -666,11 +651,8 @@ function tryOfferDriver($redis, int $requestId, int $driverId, bool $ignoreRejec
         error_log('[dispatch_worker] No se pudo encolar el push de la oferta.');
     }
 
-    if (is_array($candidateMeta)) {
-        upsertDriverViewing($redis, $requestId, $candidateMeta);
-        $driverName = normalizeDriverNameFromCandidate($candidateMeta);
-        setUiMessage($redis, $requestId, 'Enviando solicitud a ' . $driverName);
-    }
+    SearchMatchingExperience::dispatched($redis, $requestId);
+    setUiMessage($redis, $requestId, 'Esperando respuesta de un conductor');
 
     return true;
 }
@@ -860,7 +842,7 @@ while (true) {
         $driversOffered = 0;
         $driversFound = 0;
         $offeredDriverMeta = [];
-        $dispatchDeadline = time() + TRIP_CANCEL_TIMEOUT_SEC;
+        $dispatchDeadline = SearchMatchingExperience::start($redis, $requestId, time() + TRIP_CANCEL_TIMEOUT_SEC);
         $cityId = DriverGeoService::getCityIdFromCoordinates((float)$ride['latitud_recogida'], (float)$ride['longitud_recogida']);
         $searchLatencyTotalMs = 0;
         $searchAttempts = 0;
@@ -882,17 +864,17 @@ while (true) {
             $ride['estado'] = 'pendiente';
         }
 
-        $searchRadiusKm = max(
+        $searchRadiusKm = min(SEARCH_RADIUS_MAX_KM, max(
             MATCH_RADIUS_KM_INITIAL,
             requestedSearchRadius($redis, $requestId) ?? MATCH_RADIUS_KM_INITIAL
-        );
+        ));
         setMatchingStatus($redis, $requestId, 'searching', 120);
         setSearchRadiusCache($redis, $requestId, $searchRadiusKm, SEARCH_RADIUS_MAX_KM, 180);
         setUiMessage($redis, $requestId, 'Buscando conductores cercanos', 120);
 
         $searchStartMs = nowMs();
         $rankedAll = buildRankedDrivers($db, $ride, $searchRadiusKm);
-        $searchRetried = false;
+        $rankedAll = filterEligibleOffers($redis, $requestId, $rankedAll, false);
         $searchLatencyMs = max(0, nowMs() - $searchStartMs);
         $searchLatencyTotalMs += $searchLatencyMs;
         $searchAttempts++;
@@ -902,28 +884,13 @@ while (true) {
             $redis->incr('metrics:driver_search_sla_breach');
         }
 
-        if (empty($rankedAll)) {
-            // Retry inteligente: ampliar radio una vez.
-            $searchRetried = true;
-            $searchRadiusKm = $searchRadiusKm * MATCH_RADIUS_RETRY_MULTIPLIER;
-            setMatchingStatus($redis, $requestId, 'expanding_search', 120);
-            setSearchRadiusCache($redis, $requestId, $searchRadiusKm, SEARCH_RADIUS_MAX_KM, 180);
-            setUiMessage($redis, $requestId, 'Ampliando búsqueda de conductores', 120);
-            $rankedAll = RideMatchingService::rankCandidates(
-                $db,
-                (float)$ride['latitud_recogida'],
-                (float)$ride['longitud_recogida'],
-                $searchRadiusKm,
-                30,
-                (string)($ride['tipo_vehiculo'] ?? 'moto'),
-                isset($ride['empresa_id']) ? (int)$ride['empresa_id'] : null
-            );
+        $phase = empty($rankedAll) ? 'searching' : 'candidates_found';
+        if (SearchMatchingExperience::search(
+            $redis, $requestId, $searchRadiusKm, SEARCH_RADIUS_MAX_KM, count($rankedAll), $phase
+        )) {
+            publishMatchingExperience($requestId, $ride, $phase);
         }
-
-        if (!empty($rankedAll)) {
-            setMatchingStatus($redis, $requestId, $searchRetried ? 'search_expanded' : 'searching', 120);
-            $driversFound = max($driversFound, count($rankedAll));
-        }
+        $driversFound = count($rankedAll);
 
         if ($driversFound > 0) {
             $redis->incrBy('metrics:drivers_scanned', $driversFound);
@@ -949,14 +916,17 @@ while (true) {
             $ignoreRejectedDrivers = shouldIgnoreRejectedDrivers($ride);
 
             if ($offerCursor >= count($rankedAll)) {
-            $retryRadiusKm = $ignoreRejectedDrivers
-                    ? ($searchRadiusKm * MATCH_RADIUS_RETRY_MULTIPLIER)
-                    : $searchRadiusKm;
-            $retryRadiusKm = max($retryRadiusKm, requestedSearchRadius($redis, $requestId) ?? 0.0);
-            $retryRadiusKm = min(SEARCH_RADIUS_MAX_KM, $retryRadiusKm);
+                // El servidor amplía la zona solo cuando no quedan candidatos.
+                $retryRadiusKm = min(
+                    SEARCH_RADIUS_MAX_KM,
+                    $searchRadiusKm * MATCH_RADIUS_RETRY_MULTIPLIER
+                );
+                $retryRadiusKm = max($searchRadiusKm, $retryRadiusKm);
+                $expanded = $retryRadiusKm > $searchRadiusKm;
 
                 $searchStartMs = nowMs();
                 $rankedAll = buildRankedDrivers($db, $ride, $retryRadiusKm);
+                $rankedAll = filterEligibleOffers($redis, $requestId, $rankedAll, $ignoreRejectedDrivers);
                 $searchLatencyMs = max(0, nowMs() - $searchStartMs);
                 $searchLatencyTotalMs += $searchLatencyMs;
                 $searchAttempts++;
@@ -970,13 +940,25 @@ while (true) {
                 setSearchRadiusCache($redis, $requestId, $searchRadiusKm, SEARCH_RADIUS_MAX_KM, 180);
                 $offerCursor = 0;
                 if (empty($rankedAll)) {
-                    setMatchingStatus($redis, $requestId, 'expanding_search', 120);
-                    setSearchRadiusCache($redis, $requestId, $searchRadiusKm, SEARCH_RADIUS_MAX_KM, 180);
-                    setUiMessage($redis, $requestId, 'Ampliando búsqueda de conductores', 120);
-                    usleep(700000);
+                    $phase = $expanded ? 'expanding_search' : 'limited_availability';
+                    if (SearchMatchingExperience::search(
+                        $redis, $requestId, $searchRadiusKm, SEARCH_RADIUS_MAX_KM, 0, $phase
+                    )) {
+                        publishMatchingExperience($requestId, $ride, $phase);
+                    }
+                    setMatchingStatus($redis, $requestId, $expanded ? 'expanding_search' : 'searching', 120);
+                    setUiMessage($redis, $requestId, $expanded
+                        ? 'Buscando en una zona más amplia' : 'Seguimos buscando conductores disponibles', 120);
+                    usleep(2000000);
                     continue;
                 }
 
+                if (SearchMatchingExperience::search(
+                    $redis, $requestId, $searchRadiusKm, SEARCH_RADIUS_MAX_KM,
+                    count($rankedAll), 'candidates_found'
+                )) {
+                    publishMatchingExperience($requestId, $ride, 'candidates_found');
+                }
                 $driversFound = max($driversFound, count($rankedAll));
                 $redis->incrBy('metrics:drivers_scanned', count($rankedAll));
                 setMatchingStatus($redis, $requestId, $ignoreRejectedDrivers ? 'search_expanded' : 'searching', 120);
@@ -1008,6 +990,7 @@ while (true) {
                     continue;
                 }
 
+                publishMatchingExperience($requestId, $ride, 'offers_dispatched');
                 $offeredDriverIds[] = $driverId;
                 $offeredDriverMeta[$driverId] = $candidate;
                 $offersSentForTrip++;
@@ -1021,7 +1004,7 @@ while (true) {
 
             foreach ($offeredDriverIds as $driverId) {
                 refreshTripProcessLock($redis, $requestId);
-                $acceptResult = waitForAcceptance($db, $redis, $requestId, $driverId);
+                $acceptResult = waitForAcceptance($db, $redis, $requestId, $driverId, max(1, min(OFFER_TIMEOUT_SEC, $dispatchDeadline - time())));
                 $attemptStatus = (string)($acceptResult['status'] ?? 'timeout');
 
                 writeDispatchLog([
@@ -1059,9 +1042,7 @@ while (true) {
                 DriverGeoService::updateDriverStats($driverId, null, 0.15, null);
 
                 if ($attemptStatus === 'rejected') {
-                    $candidateMeta = $offeredDriverMeta[$driverId] ?? [];
-                    $driverName = normalizeDriverNameFromCandidate(is_array($candidateMeta) ? $candidateMeta : []);
-                    setUiMessage($redis, $requestId, $driverName . ' no pudo aceptar el viaje', 120);
+                    setUiMessage($redis, $requestId, 'Buscando otro conductor disponible', 120);
                 }
 
                 if (in_array($attemptStatus, ['accepted_other', 'cancelled'], true)) {

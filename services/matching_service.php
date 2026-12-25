@@ -5,6 +5,7 @@
 
 require_once __DIR__ . '/../config/app.php';
 require_once __DIR__ . '/driver_service.php';
+require_once __DIR__ . '/DriverVerification.php';
 require_once __DIR__ . '/eta_service.php';
 
 class RideMatchingService
@@ -73,6 +74,8 @@ class RideMatchingService
 
         $query = "\n            SELECT\n                u.id,\n                u.nombre,\n                u.apellido,\n                u.telefono,\n                u.foto_perfil,\n                u.empresa_id,\n                dc.vehiculo_tipo,\n                dc.calificacion_promedio,\n                COALESCE(dc.calificacion_promedio, 4.5) AS rating,\n                COALESCE(dc.total_viajes, 0) AS total_viajes,\n                COALESCE(dc.viajes_aceptados, 0) AS viajes_aceptados\n            FROM usuarios u\n            INNER JOIN detalles_conductor dc ON dc.usuario_id = u.id\n            WHERE u.id IN ($placeholders)\n              AND u.es_activo = 1\n              AND dc.disponible = 1\n        ";
 
+        // La misma verificación que habilita al conductor determina su elegibilidad.
+        $query .= " AND u.tipo_usuario = 'conductor' AND " . DriverVerification::sqlEligible('dc');
         $params = $ids;
         if ($vehicleType !== null && trim($vehicleType) !== '') {
             $query .= ' AND dc.vehiculo_tipo = ?';

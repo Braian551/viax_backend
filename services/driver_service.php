@@ -107,13 +107,17 @@ class DriverGeoService
     public static function searchAvailableNearby(float $lat, float $lng, float $radiusKm = 5.0, int $limit = 20): array
     {
         $cityId = self::getCityIdFromCoordinates($lat, $lng);
-        $gridCandidates = self::discoverCandidatesByGrid($lat, $lng, $limit, 3, $cityId);
-        if (!empty($gridCandidates)) {
-            return $gridCandidates;
+        // GEOSEARCH aplica el radio solicitado aunque haya candidatos en la cuadrícula.
+        $geoCandidates = self::searchAvailableNearbyGeo($lat, $lng, $radiusKm, $limit, $cityId);
+        if (!empty($geoCandidates)) {
+            return $geoCandidates;
         }
 
-        // Failsafe Redis GEO fallback.
-        return self::searchAvailableNearbyGeo($lat, $lng, $radiusKm, $limit, $cityId);
+        // La cuadrícula sirve como respaldo y también debe respetar el radio.
+        return array_values(array_filter(
+            self::discoverCandidatesByGrid($lat, $lng, $limit, 3, $cityId),
+            static fn(array $candidate): bool => (float)$candidate['distance_km'] <= $radiusKm
+        ));
     }
 
     /**

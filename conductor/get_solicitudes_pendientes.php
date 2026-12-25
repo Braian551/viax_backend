@@ -27,7 +27,7 @@ require_once '../config/database.php';
 require_once __DIR__ . '/../middleware/TripAccess.php';
 require_once '../core/Cache.php';
 require_once '../services/upfront_pricing_service.php';
-require_once __DIR__ . '/request_viewing_cache.php';
+require_once __DIR__ . '/../services/SearchMatchingExperience.php';
 
 // Cargar servicio de confianza si existe
 $confianzaServicePath = __DIR__ . '/../confianza/ConfianzaService.php';
@@ -261,6 +261,19 @@ try {
     $conductorVehiculoTipo = normalizeConductorPendingVehicleType($conductor['vehiculo_tipo'] ?? null);
     $conductorEmpresaId = $conductor['empresa_id'];
     $hasDirectedOffer = $requestId > 0 && conductorHasDirectedOfferForRequest($redis, $requestId, (int)$conductorId);
+    // Incluir la oferta dirigida aunque esté fuera del radio de la lista local.
+    $directedIds = [];
+    if ($redis && $requestId <= 0) {
+        $queuedOffers = $redis->lRange('driver:' . $conductorId . ':trip_offers', 0, 19);
+        foreach (is_array($queuedOffers) ? $queuedOffers : [] as $queuedOffer) {
+            $offer = json_decode((string)$queuedOffer, true);
+            $id = (int)($offer['trip_id'] ?? 0);
+            if ($id > 0 && SearchMatchingExperience::activeOffer($redis, $id, $conductorId) !== null) {
+                $directedIds[$id] = $id;
+            }
+        }
+    }
+    $directedIds = array_values($directedIds);
     
     $queryBase .= "
         WHERE (
@@ -304,14 +317,16 @@ try {
     }
 
     if (!$hasDirectedOffer) {
+        $directedClause = empty($directedIds) ? '' :
+            's.id IN (' . implode(',', array_fill(0, count($directedIds), '?')) . ') OR ';
         $queryBase .= "
-        AND (6371 * acos(
+        AND (" . $directedClause . "((6371 * acos(
             cos(radians(?)) * cos(radians(s.latitud_recogida)) *
             cos(radians(s.longitud_recogida) - radians(?)) +
             sin(radians(?)) * sin(radians(s.latitud_recogida))
         )) <= ?
         AND (s.tipo_vehiculo IS NULL OR s.tipo_vehiculo = ?)
-        AND (s.empresa_id IS NULL OR s.empresa_id = ?)";
+        AND (s.empresa_id IS NULL OR s.empresa_id = ?)))";
     }
     
     // Orden: Primero favoritos, luego por score de confianza, finalmente por distancia
@@ -354,6 +369,9 @@ try {
     }
 
     if (!$hasDirectedOffer) {
+        foreach ($directedIds as $directedId) {
+            $paramsQuery[] = $directedId;
+        }
         $paramsQuery[] = $latitudActual;
         $paramsQuery[] = $longitudActual;
         $paramsQuery[] = $latitudActual;
@@ -382,9 +400,6 @@ try {
 
                 $rejectedAsStrings = array_map(static fn($value) => (string)$value, $rejectedDrivers);
                 $isRejected = in_array((string)$conductorId, $rejectedAsStrings, true);
-
-                error_log('REJECTED_DRIVERS ride ' . $rideId . ': ' . json_encode(array_values($rejectedAsStrings), JSON_UNESCAPED_UNICODE));
-                error_log('DRIVER ' . $conductorId . ' filtrado: ' . ($isRejected ? 'SI' : 'NO'));
 
                 return !$isRejected;
             }));
@@ -442,22 +457,18 @@ try {
         return $resultado;
     }, $solicitudes);
 
-    try {
-        if (!empty($solicitudesFormateadas)) {
-            foreach ($solicitudesFormateadas as $solicitud) {
-                publishLegacyDriverViewingState(
-                    (int)($solicitud['id'] ?? 0),
-                    $conductor,
-                    isset($solicitud['distancia_conductor_origen'])
-                        ? (float)$solicitud['distancia_conductor_origen']
-                        : null
-                );
-            }
-        }
-    } catch (Throwable $e) {
-        error_log('[get_solicitudes_pendientes][viewing_cache] ' . $e->getMessage());
+    // Consultar la lista no confirma que la tarjeta se haya mostrado.
+    foreach ($solicitudesFormateadas as &$solicitudFormateada) {
+        $solicitudFormateada['offer_id'] = SearchMatchingExperience::activeOffer(
+            $redis, (int)$solicitudFormateada['id'], $conductorId
+        );
     }
-    
+    unset($solicitudFormateada);
+    // La tarjeta dirigida tiene prioridad en la pantalla del conductor.
+    usort($solicitudesFormateadas, static fn(array $a, array $b): int =>
+        (int)($b['offer_id'] !== null) <=> (int)($a['offer_id'] !== null)
+    );
+
     echo json_encode([
         'success' => true,
         'total' => count($solicitudesFormateadas),

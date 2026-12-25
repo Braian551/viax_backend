@@ -29,7 +29,6 @@ require_once __DIR__ . '/../middleware/TripAccess.php';
 require_once '../core/Cache.php';
 require_once '../services/driver_service.php';
 require_once '../services/upfront_pricing_service.php';
-require_once __DIR__ . '/request_viewing_cache.php';
 
 function conductorPendingLegacyColumnExists(PDO $db, string $tableName, string $columnName): bool
 {
@@ -288,22 +287,7 @@ try {
         ];
     }, $solicitudes);
 
-    try {
-        if (!empty($solicitudesFormateadas)) {
-            foreach ($solicitudesFormateadas as $solicitud) {
-                publishLegacyDriverViewingState(
-                    (int)($solicitud['id'] ?? 0),
-                    $conductor,
-                    isset($solicitud['distancia_conductor_origen'])
-                        ? (float)$solicitud['distancia_conductor_origen']
-                        : null
-                );
-            }
-        }
-    } catch (Throwable $e) {
-        error_log('[get_pending_requests][viewing_cache] ' . $e->getMessage());
-    }
-    
+    // La consulta de una lista no representa la apertura de una oferta.
     echo json_encode([
         'success' => true,
         'total' => count($solicitudesFormateadas),

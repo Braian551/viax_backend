@@ -170,6 +170,7 @@
 /api/user/save_recent_search user/save_recent_search.php;
 /api/user/save_recent_search.php user/save_recent_search.php;
 ~^/api/user/create_trip_request(?:\.php)?$ user/create_trip_request.php;
+~^/api/user/authorize_search_extension(?:\.php)?$ user/authorize_search_extension.php;
 ~^/api/user/find_nearby_drivers(?:\.php)?$ user/find_nearby_drivers.php;
 ~^/api/user/trip_preview(?:\.php)?$ user/trip_preview.php;
 ~^/api/user/cancel_trip_request(?:\.php)?$ user/cancel_trip_request.php;

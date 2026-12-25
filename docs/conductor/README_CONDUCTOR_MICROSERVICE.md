@@ -322,6 +322,11 @@ pagina (int, opcional): Número de página para paginación (default: 1)
 
 Obtiene los viajes actualmente en curso o pendientes del conductor.
 
+La lista incluye `cliente_id`, `cliente_nombre`, `cliente_apellido`,
+`cliente_foto` y `cliente_calificacion` para mostrar al pasajero.
+La consulta `user/get_trip_status.php` también devuelve los datos del pasajero
+al conductor autorizado cuando recupera el viaje.
+
 **Parámetros Query:**
 ```
 conductor_id (int, requerido): ID del conductor

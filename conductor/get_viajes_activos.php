@@ -32,6 +32,7 @@ try {
     // Obtener viajes activos (en_camino, en_progreso, por_iniciar)
     $query = "SELECT 
                 s.id,
+                s.cliente_id,
                 s.tipo_servicio,
                 s.estado,
                 s.precio_estimado,
@@ -46,6 +47,8 @@ try {
                 s.longitud_destino AS destino_lng,
                 u.nombre as cliente_nombre,
                 u.apellido as cliente_apellido,
+                u.foto_perfil as cliente_foto,
+                u.calificacion_promedio as cliente_calificacion,
                 u.telefono as cliente_telefono
               FROM solicitudes_servicio s
               LEFT JOIN usuarios u ON s.cliente_id = u.id

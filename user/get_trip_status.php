@@ -306,6 +306,11 @@ function buildFullTripStmt(PDO $db): PDOStatement
             -- Datos del viaje (solicitudes_servicio) --
             s.id,
             s.uuid_solicitud,
+            s.cliente_id,
+            cl.nombre AS cliente_nombre,
+            cl.apellido AS cliente_apellido,
+            cl.foto_perfil AS cliente_foto,
+            cl.calificacion_promedio AS cliente_calificacion,
             s.estado,
             $metricsLockedExpr
             $distanceFinalExpr
@@ -382,6 +387,7 @@ function buildFullTripStmt(PDO $db): PDOStatement
         LEFT JOIN asignaciones_conductor ac
             ON  ac.solicitud_id = s.id
             AND ac.estado IN ('asignado','llegado','en_curso','completado')
+        LEFT JOIN usuarios cl ON cl.id = s.cliente_id
         LEFT JOIN usuarios u
             ON u.id = ac.conductor_id
         LEFT JOIN detalles_conductor dc
@@ -1105,7 +1111,7 @@ function resolveTrackingValues(array $trip): array
  *     }
  *   }
  */
-function buildResponse(PDO $db, array $trip, string $signature, int $waitSeconds, ?float $distConductorKm, ?int $eta): array
+function buildResponse(PDO $db, array $trip, string $signature, int $waitSeconds, ?float $distConductorKm, ?int $eta, bool $includePassenger): array
 {
     $tv = resolveTrackingValues($trip);
     $desglosePrecio = parseDesglosePrecio($trip['desglose_precio'] ?? null);
@@ -1205,6 +1211,12 @@ function buildResponse(PDO $db, array $trip, string $signature, int $waitSeconds
         'trip' => [
             'id'                           => (int) $trip['id'],
             'uuid'                         => $trip['uuid_solicitud'],
+            ...($includePassenger ? [
+                'cliente_id' => isset($trip['cliente_id']) ? (int) $trip['cliente_id'] : null,
+                'cliente_nombre' => trim(($trip['cliente_nombre'] ?? '') . ' ' . ($trip['cliente_apellido'] ?? '')),
+                'cliente_foto' => $trip['cliente_foto'] ?? null,
+                'cliente_calificacion' => isset($trip['cliente_calificacion']) ? (float) $trip['cliente_calificacion'] : null,
+            ] : []),
             'estado'                       => $trip['estado'],
             'tipo_servicio'                => $trip['tipo_servicio'],
             'empresa_id'                   => isset($trip['empresa_id']) && $trip['empresa_id'] !== null ? (int)$trip['empresa_id'] : null,
@@ -1386,7 +1398,7 @@ try {
     $signature       = buildRealtimeSignature($trip, $distConductorKm, $etaMinutos);
 
     // ── Enviar respuesta al cliente Flutter ──────────────────────────
-    echo json_encode(buildResponse($db, $trip, $signature, $waitSeconds, $distConductorKm, $etaMinutos));
+    echo json_encode(buildResponse($db, $trip, $signature, $waitSeconds, $distConductorKm, $etaMinutos, ($user['tipo_usuario'] ?? '') === 'conductor'));
 
 } catch (PDOException $e) {
     // Error de base de datos — loguear internamente, no exponer al cliente.

@@ -92,6 +92,70 @@ class DriverGeoService
         }
     }
 
+    /**
+     * Libera un viaje cerrado sin alterar una asignación posterior del conductor.
+     * En un reintento solo restaura la disponibilidad si el viaje aún figura activo.
+     */
+    public static function releaseClosedTrip(
+        int $driverId,
+        int $tripId,
+        string $status,
+        bool $isRetry = false
+    ): void {
+        if ($driverId <= 0 || $tripId <= 0) {
+            return;
+        }
+
+        $redis = Cache::redis();
+        if (!$redis) {
+            return;
+        }
+
+        try {
+            $cityId = self::resolveDriverCityId($redis, $driverId);
+            $script = <<<'LUA'
+local active = redis.call('GET', KEYS[1])
+redis.call('DEL', KEYS[2])
+redis.call('SET', KEYS[3], ARGV[3], 'EX', 86400, 'NX')
+if active and active ~= ARGV[1] then
+    return 0
+end
+if not active and ARGV[5] == '1' then
+    return 0
+end
+redis.call('DEL', KEYS[1])
+redis.call('SET', KEYS[4], 'available', 'EX', 120)
+redis.call('SADD', KEYS[5], ARGV[2])
+redis.call('SADD', KEYS[6], ARGV[2])
+redis.call('SADD', KEYS[7], ARGV[2])
+redis.call('SET', KEYS[8], ARGV[4], 'EX', 86400)
+return 1
+LUA;
+            $finished = json_encode([
+                'status' => $status,
+                'finished_at' => gmdate('c'),
+                'conductor_id' => $driverId,
+            ], JSON_UNESCAPED_UNICODE);
+            $redis->eval($script, [
+                'driver:' . $driverId . ':active_ride',
+                'trip:active:' . $tripId,
+                'trip:finished:' . $tripId,
+                'driver:' . $driverId . ':state',
+                self::AVAILABLE_KEY,
+                self::availableSetKey($cityId),
+                'drivers:idle',
+                'driver:' . $driverId . ':last_trip_end',
+                (string)$tripId,
+                (string)$driverId,
+                (string)$finished,
+                (string)time(),
+                $isRetry ? '1' : '0',
+            ], 8);
+        } catch (Throwable $e) {
+            error_log('[DriverGeoService] No se pudo liberar el viaje cerrado: ' . $e->getMessage());
+        }
+    }
+
     public static function getDriverState(int $driverId): string
     {
         $raw = Cache::get('driver:' . $driverId . ':state');

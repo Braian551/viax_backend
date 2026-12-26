@@ -216,6 +216,15 @@ try {
     if ($isTerminalActual && $metricsLockedActual) {
         error_log('[TripFinalize] Ignorado update tardío para trip_id=' . intval($solicitud_id));
         $db->commit();
+        if ($estadoActualCanonical === TripStateMachine::TRIP_COMPLETED
+            || $estadoActualCanonical === TripStateMachine::TRIP_CANCELLED) {
+            DriverGeoService::releaseClosedTrip(
+                (int)$conductor_id,
+                (int)$solicitud_id,
+                $estadoActualCanonical,
+                true
+            );
+        }
         echo json_encode([
             'success' => true,
             'message' => 'Viaje ya cerrado con métricas bloqueadas',
@@ -641,13 +650,11 @@ try {
         $redis = Cache::redis();
         if ($redis) {
             if ($nuevoEstadoCanonical === TripStateMachine::TRIP_COMPLETED || $nuevoEstadoCanonical === TripStateMachine::TRIP_CANCELLED) {
-                $redis->del('driver:' . (int)$conductor_id . ':active_ride');
-                $redis->del('trip:active:' . (int)$solicitud_id);
-                $redis->setex('trip:finished:' . (int)$solicitud_id, 86400, json_encode([
-                    'status' => $nuevoEstadoCanonical,
-                    'finished_at' => gmdate('c'),
-                    'conductor_id' => (int)$conductor_id,
-                ], JSON_UNESCAPED_UNICODE));
+                DriverGeoService::releaseClosedTrip(
+                    (int)$conductor_id,
+                    (int)$solicitud_id,
+                    $nuevoEstadoCanonical
+                );
             } else {
                 $redis->setex('driver:' . (int)$conductor_id . ':active_ride', 14400, (string)((int)$solicitud_id));
                 $redis->setex('trip:active:' . (int)$solicitud_id, 7200, json_encode([
@@ -683,9 +690,6 @@ try {
     } catch (Throwable $e) {}
 
     if ($nuevoEstadoCanonical === TripStateMachine::TRIP_COMPLETED || $nuevoEstadoCanonical === TripStateMachine::TRIP_CANCELLED) {
-        DriverGeoService::setDriverState((int)$conductor_id, 'available');
-        Cache::set('driver:' . (int)$conductor_id . ':last_trip_end', (string)time(), 86400);
-
         $driverStatsKey = 'driver:' . (int)$conductor_id . ':stats';
         $redis = Cache::redis();
         if ($redis) {

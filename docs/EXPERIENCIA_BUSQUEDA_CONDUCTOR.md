@@ -93,3 +93,10 @@ El diagnóstico indica también si el despacho de una solicitud cercana está
 reintentando tras un error. El identificador y el detalle técnico se conservan
 en los registros del trabajador. La clasificación admite instalaciones sin
 la columna histórica de aceptaciones y usa la tasa de Redis cuando está disponible.
+
+## Disponibilidad al finalizar un viaje
+
+El cierre del seguimiento y la actualización del estado liberan la asignación
+activa en Redis y restablecen la disponibilidad del conductor. Si el cierre
+se repite con métricas bloqueadas, se corrige una asignación residual del mismo
+viaje. Una asignación posterior conserva su estado y su identificador.

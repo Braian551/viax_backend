@@ -45,6 +45,7 @@ require_once __DIR__ . '/../../services/pricing_service.php';
 require_once __DIR__ . '/../../services/EmailService.php';
 require_once __DIR__ . '/../../services/upfront_pricing_service.php';
 require_once __DIR__ . '/../../services/canonical_pricing_guard.php';
+require_once __DIR__ . '/../../services/driver_service.php';
 
 function normalizarTipoVehiculoTracking($tipoVehiculo) {
     $normalized = strtolower(trim((string)$tipoVehiculo));
@@ -776,6 +777,9 @@ try {
 
     if (!empty($viaje['metrics_locked']) && intval($viaje['metrics_locked']) === 1) {
         $db->rollBack();
+        if (strtolower(trim((string)$viaje['estado'])) === 'completada') {
+            DriverGeoService::releaseClosedTrip($conductor_id, $solicitud_id, 'TRIP_COMPLETED', true);
+        }
         echo json_encode(buildLockedSummaryResponse($db, $solicitud_id, $conductor_id));
         exit();
     }
@@ -1619,6 +1623,8 @@ try {
     $stmt->execute([':conductor_id' => $conductor_id]);
     
     $db->commit();
+
+    DriverGeoService::releaseClosedTrip($conductor_id, $solicitud_id, 'TRIP_COMPLETED');
 
     // Cerrar cache temporal de solicitud y publicar resumen final de tracking.
     try {

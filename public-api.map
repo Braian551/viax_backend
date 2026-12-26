@@ -184,6 +184,7 @@
 ~^/api/user/cancel_trip_request(?:\.php)?$ user/cancel_trip_request.php;
 ~^/api/user/check_active_trip(?:\.php)?$ user/check_active_trip.php;
 ~^/api/user/get_trip_status(?:\.php)?$ user/get_trip_status.php;
+~^/api/user/get_trip_history(?:\.php)?$ user/get_trip_history.php;
 ~^/api/user/stream_trip_updates(?:\.php)?$ user/stream_trip_updates.php;
 ~^/api/user/update_trip_search_company(?:\.php)?$ user/update_trip_search_company.php;
 ~^/api/user/update_trip_radius(?:\.php)?$ user/update_trip_radius.php;

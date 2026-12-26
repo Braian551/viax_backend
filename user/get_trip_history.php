@@ -61,6 +61,9 @@ try {
         exit;
     }
     
+    require_once __DIR__ . '/../middleware/TripAccess.php';
+    TripAccess::requireCustomer($conn, ['usuario_id' => $usuario_id]);
+
     $offset = ($page - 1) * $limit;
     
     // Construir query base
@@ -70,8 +73,6 @@ try {
     // Permite abrir desde una notificación un viaje concreto del cliente.
     $solicitud_id = isset($_GET['solicitud_id']) ? intval($_GET['solicitud_id']) : 0;
     if ($solicitud_id > 0) {
-        require_once __DIR__ . '/../middleware/TripAccess.php';
-        TripAccess::requireCustomer($conn, ['usuario_id' => $usuario_id]);
         $whereClause .= " AND ss.id = :solicitud_id";
         $params[':solicitud_id'] = $solicitud_id;
     }

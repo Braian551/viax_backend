@@ -368,21 +368,6 @@ function isDriverRejectedForRide($redis, int $requestId, int $driverId): bool
     return (bool)$redis->sIsMember(rejectedDriversKey($requestId), (string)$driverId);
 }
 
-function isDriverBusyWithOtherRide($redis, int $requestId, int $driverId): bool
-{
-    if ($driverId <= 0) {
-        return true;
-    }
-
-    $activeRideRaw = $redis->get('driver:' . $driverId . ':active_ride');
-    if (!is_string($activeRideRaw) || trim($activeRideRaw) === '') {
-        return false;
-    }
-
-    $activeRideId = (int)$activeRideRaw;
-    return $activeRideId > 0 && $activeRideId !== $requestId;
-}
-
 function shouldIgnoreRejectedDrivers(array $ride): bool
 {
     $ageSec = max(0, time() - rideCreatedAtTs($ride));
@@ -579,9 +564,9 @@ function sendTripRequestToDriver($redis, int $driverId, int $requestId, string $
     ]);
 }
 
-function tryOfferDriver($redis, int $requestId, int $driverId, bool $ignoreRejectedDrivers = false, ?array $candidateMeta = null): bool
+function tryOfferDriver(PDO $db, $redis, int $requestId, int $driverId, bool $ignoreRejectedDrivers = false, ?array $candidateMeta = null): bool
 {
-    if (isDriverBusyWithOtherRide($redis, $requestId, $driverId)) {
+    if (DriverGeoService::isBusyWithOtherTrip($db, $redis, $requestId, $driverId)) {
         return false;
     }
 
@@ -1046,7 +1031,7 @@ while (true) {
                     continue;
                 }
 
-                if (!tryOfferDriver($redis, $requestId, $driverId, $ignoreRejectedDrivers, $candidate)) {
+                if (!tryOfferDriver($db, $redis, $requestId, $driverId, $ignoreRejectedDrivers, $candidate)) {
                     continue;
                 }
 

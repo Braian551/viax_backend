@@ -100,3 +100,8 @@ El cierre del seguimiento y la actualización del estado liberan la asignación
 activa en Redis y restablecen la disponibilidad del conductor. Si el cierre
 se repite con métricas bloqueadas, se corrige una asignación residual del mismo
 viaje. Una asignación posterior conserva su estado y su identificador.
+
+El despachador verifica en la base de datos el estado de una asignación
+residual antes de descartarla. Si el viaje pertenece al conductor y ya terminó
+o fue cancelado, libera el identificador antiguo de forma condicional y vuelve
+a evaluar la oferta. Si el estado no se puede confirmar, conserva el bloqueo.

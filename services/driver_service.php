@@ -4,6 +4,7 @@
  */
 
 require_once __DIR__ . '/../config/app.php';
+require_once __DIR__ . '/trip_state_machine.php';
 
 class DriverGeoService
 {
@@ -89,6 +90,58 @@ class DriverGeoService
             }
         } catch (Throwable $e) {
             error_log('[DriverGeoService] setDriverState availability warning: ' . $e->getMessage());
+        }
+    }
+
+    /** Verifica y recupera una asignación cerrada antes de enviar otra oferta. */
+    public static function isBusyWithOtherTrip(PDO $db, $redis, int $requestId, int $driverId): bool
+    {
+        if ($driverId <= 0) {
+            return true;
+        }
+
+        $activeKey = 'driver:' . $driverId . ':active_ride';
+        $activeRideId = (int)$redis->get($activeKey);
+        if ($activeRideId <= 0 || $activeRideId === $requestId) {
+            return false;
+        }
+
+        // Una asignación residual de Redis no debe bloquear al conductor tras cerrar el viaje.
+        // La base de datos confirma el cierre antes de liberar cualquier estado.
+        try {
+            $stmt = $db->prepare(
+                "SELECT s.estado FROM solicitudes_servicio s
+                 WHERE s.id = ?
+                   AND COALESCE(s.conductor_id, (
+                       SELECT ac.conductor_id FROM asignaciones_conductor ac
+                       WHERE ac.solicitud_id = s.id
+                       ORDER BY ac.asignado_en DESC NULLS LAST, ac.id DESC LIMIT 1
+                   )) = ?
+                 LIMIT 1"
+            );
+            $stmt->execute([$activeRideId, $driverId]);
+            $state = $stmt->fetchColumn();
+            if (!is_string($state)) {
+                return true;
+            }
+            $canonical = TripStateMachine::normalizeState($state);
+            if ($canonical !== TripStateMachine::TRIP_COMPLETED
+                && $canonical !== TripStateMachine::TRIP_CANCELLED) {
+                return true;
+            }
+
+            // La liberación compara el identificador de forma atómica en Redis.
+            self::releaseClosedTrip($driverId, $activeRideId, $canonical, true);
+            $remaining = (int)$redis->get($activeKey);
+            if ($remaining === $activeRideId) {
+                return true;
+            }
+            error_log('[DriverGeoService] Asignación cerrada recuperada: conductor='
+                . $driverId . ' viaje=' . $activeRideId);
+            return $remaining > 0 && $remaining !== $requestId;
+        } catch (Throwable $e) {
+            error_log('[DriverGeoService] No se pudo verificar la asignación activa: ' . $e->getMessage());
+            return true;
         }
     }
 

@@ -33,6 +33,7 @@ require_once '../services/driver_service.php';
 require_once __DIR__ . '/../services/canonical_pricing_guard.php';
 require_once __DIR__ . '/../middleware/TripAccess.php';
 require_once __DIR__ . '/../services/RealtimeEventPublisher.php';
+require_once __DIR__ . '/../services/TripCompletionNotifications.php';
 
 function canonicalToStorageState(string $canonicalState): string
 {
@@ -224,6 +225,9 @@ try {
                 $estadoActualCanonical,
                 true
             );
+        }
+        if ($estadoActualCanonical === TripStateMachine::TRIP_COMPLETED) {
+            TripCompletionNotifications::publish($db, (int)$solicitud_id, (int)$conductor_id);
         }
         echo json_encode([
             'success' => true,
@@ -709,9 +713,6 @@ try {
                 NotificationHelper::conductorLlego($clienteId, (int)$solicitud_id, 'Tu conductor');
             } elseif ($nuevoEstadoCanonical === TripStateMachine::TRIP_STARTED || $nuevoEstadoCanonical === TripStateMachine::TRIP_IN_PROGRESS) {
                 NotificationHelper::conductorEsperando($clienteId, (int)$solicitud_id, 'Tu conductor');
-            } elseif ($nuevoEstadoCanonical === TripStateMachine::TRIP_COMPLETED) {
-                $valorFinal = $precio_final ?? (float)($solicitud['precio_estimado'] ?? 0);
-                NotificationHelper::viajeCompletado($clienteId, (int)$solicitud_id, (float)$valorFinal);
             } elseif ($nuevoEstadoCanonical === TripStateMachine::TRIP_CANCELLED) {
                 NotificationHelper::viajeCancelado(
                     $clienteId,
@@ -722,6 +723,10 @@ try {
         }
     } catch (Exception $notificationError) {
         error_log('update_trip_status.php notification error: ' . $notificationError->getMessage());
+    }
+
+    if ($nuevoEstadoCanonical === TripStateMachine::TRIP_COMPLETED) {
+        TripCompletionNotifications::publish($db, (int)$solicitud_id, (int)$conductor_id);
     }
 
     // Publicar evento al gateway realtime (WebSocket)

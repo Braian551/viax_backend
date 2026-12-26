@@ -42,7 +42,7 @@ require_once __DIR__ . '/../../services/traffic_cache.php';
 require_once __DIR__ . '/../../services/traffic_pricing.php';
 require_once __DIR__ . '/../../services/traffic_service.php';
 require_once __DIR__ . '/../../services/pricing_service.php';
-require_once __DIR__ . '/../../services/EmailService.php';
+require_once __DIR__ . '/../../services/TripCompletionNotifications.php';
 require_once __DIR__ . '/../../services/upfront_pricing_service.php';
 require_once __DIR__ . '/../../services/canonical_pricing_guard.php';
 require_once __DIR__ . '/../../services/driver_service.php';
@@ -201,81 +201,6 @@ function parseDateTimeToBogota(string $rawDate): DateTimeImmutable {
     }
 
     return $date->setTimezone($tzBogota);
-}
-
-function sendTripCompletionSummaryEmail(PDO $db, int $solicitudId, float $precioFinal, float $distanciaKm, int $tiempoSeg): void {
-    try {
-        $shouldSend = true;
-        $redis = Cache::redis();
-        if ($redis) {
-            $lockKey = 'trip:' . $solicitudId . ':email:summary_sent';
-            $created = $redis->setnx($lockKey, (string)now_colombia()->getTimestamp());
-            if ($created) {
-                $redis->expire($lockKey, 86400);
-            } else {
-                $shouldSend = false;
-            }
-        }
-
-        if (!$shouldSend) {
-            return;
-        }
-
-        $stmt = $db->prepare(" 
-            SELECT
-                s.id,
-                COALESCE(NULLIF(TRIM(s.direccion_recogida), ''), 'Punto de recogida') AS origen,
-                COALESCE(NULLIF(TRIM(s.direccion_destino), ''), 'Destino') AS destino,
-                COALESCE(s.metodo_pago, 'Efectivo') AS metodo_pago,
-                COALESCE(s.completed_at, s.completado_en, NOW()) AS fecha_fin,
-                COALESCE(s.distance_final, s.distancia_recorrida, :distancia_fallback) AS distancia_final,
-                COALESCE(s.duration_final, s.tiempo_transcurrido, :tiempo_fallback) AS tiempo_final_seg,
-                COALESCE(s.price_final, s.precio_final, :precio_fallback) AS precio_final,
-                u.email,
-                COALESCE(u.nombre, '') AS nombre,
-                COALESCE(u.apellido, '') AS apellido
-            FROM solicitudes_servicio s
-            INNER JOIN usuarios u ON u.id = s.cliente_id
-            WHERE s.id = :solicitud_id
-            LIMIT 1
-        ");
-        $stmt->execute([
-            ':solicitud_id' => $solicitudId,
-            ':distancia_fallback' => $distanciaKm,
-            ':tiempo_fallback' => $tiempoSeg,
-            ':precio_fallback' => $precioFinal,
-        ]);
-        $row = $stmt->fetch(PDO::FETCH_ASSOC);
-        if (!$row) {
-            return;
-        }
-
-        $email = trim((string)($row['email'] ?? ''));
-        if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            return;
-        }
-
-        $nombreCliente = trim(($row['nombre'] ?? '') . ' ' . ($row['apellido'] ?? ''));
-
-        $finViaje = parseDateTimeToBogota((string)$row['fecha_fin']);
-        $fechaCorreo = formatDateTimeCoAmPm($finViaje);
-
-        $summary = [
-            'trip_id' => (int)$row['id'],
-            'origen' => (string)$row['origen'],
-            'destino' => (string)$row['destino'],
-            'fecha' => $fechaCorreo,
-            'distancia_km' => (float)$row['distancia_final'],
-            'duracion_min' => (int)ceil(max(0, (int)$row['tiempo_final_seg']) / 60),
-            'metodo_pago' => (string)$row['metodo_pago'],
-            'total_cop' => (float)$row['precio_final'],
-        ];
-
-        $emailService = new EmailService($db);
-        $emailService->sendTripCompletedSummaryEmail($email, $nombreCliente, $summary);
-    } catch (Throwable $emailError) {
-        error_log('[finalize] email summary warning: ' . get_class($emailError));
-    }
 }
 
 function resolveCanonicalFinalMetrics(array $viaje, ?array $ultimoTracking, ?array $redisMetrics, ?float $bodyDistanciaKm, ?int $bodyTiempoSeg): array {
@@ -779,6 +704,7 @@ try {
         $db->rollBack();
         if (strtolower(trim((string)$viaje['estado'])) === 'completada') {
             DriverGeoService::releaseClosedTrip($conductor_id, $solicitud_id, 'TRIP_COMPLETED', true);
+            TripCompletionNotifications::publish($db, (int)$solicitud_id, (int)$conductor_id);
         }
         echo json_encode(buildLockedSummaryResponse($db, $solicitud_id, $conductor_id));
         exit();
@@ -1684,13 +1610,7 @@ try {
         error_log('finalize.php cache warning: ' . $cacheError->getMessage());
     }
 
-    sendTripCompletionSummaryEmail(
-        $db,
-        intval($solicitud_id),
-        floatval($precio_final),
-        floatval($distancia_real),
-        intval($tiempo_real_seg)
-    );
+    TripCompletionNotifications::publish($db, (int)$solicitud_id, (int)$conductor_id);
     
     // =====================================================
     // RESPUESTA CON DESGLOSE COMPLETO

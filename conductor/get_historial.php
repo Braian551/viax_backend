@@ -167,12 +167,16 @@ try {
         : 'NULL::numeric AS price_final_canonical,';
 
 
+    // El historial puede limitarse al viaje indicado por una notificación.
+    $solicitudId = isset($_GET['solicitud_id']) ? max(0, intval($_GET['solicitud_id'])) : 0;
+    $filtroSolicitud = $solicitudId > 0 ? " AND s.id = " . $solicitudId : '';
+
     // Contar total de viajes
     $query_count = "SELECT COUNT(*) as total
                     FROM solicitudes_servicio s
                     INNER JOIN asignaciones_conductor ac ON s.id = ac.solicitud_id
                     WHERE ac.conductor_id = :conductor_id
-                    AND s.estado IN ('completada', 'entregado')";
+                    AND s.estado IN ('completada', 'entregado') $filtroSolicitud";
     
     $stmt_count = $db->prepare($query_count);
     $stmt_count->bindParam(':conductor_id', $conductor_id, PDO::PARAM_INT);
@@ -247,7 +251,7 @@ try {
               LEFT JOIN calificaciones c ON s.id = c.solicitud_id AND c.usuario_calificado_id = :conductor_id2
               LEFT JOIN viaje_resumen_tracking vrt ON s.id = vrt.solicitud_id
               WHERE ac.conductor_id = :conductor_id
-              AND s.estado IN ('completada', 'entregado')
+              AND s.estado IN ('completada', 'entregado') $filtroSolicitud
               ORDER BY s.id DESC
               LIMIT :limit OFFSET :offset";
     

@@ -128,11 +128,13 @@ class EmailService {
         $totalCop = number_format((float)($summary['total_cop'] ?? 0), 0, ',', '.');
         $supportUrl = htmlspecialchars((string)env_value('EMAIL_SUPPORT_URL', 'https://viaxcol.online'), ENT_QUOTES, 'UTF-8');
 
-        $subject = 'Resumen de tu viaje en Viax';
+        $isDriver = ($summary['rol'] ?? 'cliente') === 'conductor';
+        $subject = $isDriver ? 'Resumen del viaje realizado en VIAX' : 'Resumen de tu viaje en VIAX';
+        $totalLabel = $isDriver ? 'Valor del viaje' : 'Total del viaje';
 
         $htmlBody = $this->wrapEmailTemplate(
             "<p style='margin:0 0 12px 0; font-size:16px; color:#0f172a;'>Hola {$safeNameHtml},</p>\n" .
-            "<p style='margin:0 0 16px 0; color:#334155;'>Tu viaje finalizó correctamente. Aquí tienes un comprobante claro con todos los detalles.</p>\n" .
+            "<p style='margin:0 0 16px 0; color:#334155;'>El viaje finalizó correctamente. Aquí tienes el resumen con sus detalles.</p>\n" .
             "<div style='border:1px solid #dbeafe; border-radius:16px; overflow:hidden; margin:0 0 16px 0;'>\n" .
             "  <div style='padding:14px 16px; background:#2196F3; color:#ffffff;'>\n" .
             "    <div style='font-size:12px; opacity:0.9; letter-spacing:0.4px; text-transform:uppercase;'>Comprobante de viaje</div>\n" .
@@ -168,7 +170,7 @@ class EmailService {
             "  </div>\n" .
             "</div>\n" .
             "<div style='margin:0 0 18px 0; padding:16px; border-radius:14px; background:#E3F2FD; border:1px solid #BBDEFB;'>\n" .
-            "  <div style='font-size:12px; text-transform:uppercase; letter-spacing:0.5px; color:#1976D2; margin-bottom:6px;'>Total pagado</div>\n" .
+            "  <div style='font-size:12px; text-transform:uppercase; letter-spacing:0.5px; color:#1976D2; margin-bottom:6px;'>{$totalLabel}</div>\n" .
             "  <div style='font-size:30px; line-height:1; font-weight:800; color:#0f172a;'>{$totalCop} <span style='font-size:14px; font-weight:700; color:#1976D2;'>COP</span></div>\n" .
             "</div>\n" .
             "<div style='text-align:center; margin:0 0 6px 0;'>\n" .
@@ -186,7 +188,7 @@ class EmailService {
             "Distancia: {$distanciaKm} km\n" .
             "Duración: {$duracionMin} min\n" .
             "Método de pago: {$metodoPagoRaw}\n" .
-            "Total pagado: {$totalCop} COP\n" .
+            "{$totalLabel}: {$totalCop} COP\n" .
             "Soporte: {$supportUrl}";
 
         if (filter_var(env_value('BREVO_ASYNC_ENABLED', false), FILTER_VALIDATE_BOOLEAN)) {
@@ -203,14 +205,13 @@ class EmailService {
             }
         }
 
-        return $this->sendWithLimit(
-            'trip_completed_summary',
-            $email,
-            $safeName,
-            $subject,
-            $htmlBody,
-            $altBody
-        );
+        // Los cierres son eventos del servidor y se deduplican por viaje y destinatario.
+        try {
+            return $this->provider->send($email, $safeName, $subject, $htmlBody, $altBody);
+        } catch (Throwable $error) {
+            $this->logger->error('No se pudo enviar el resumen de viaje', ['error_type' => get_class($error)]);
+            return false;
+        }
     }
 
     private function sendWithLimit(

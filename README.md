@@ -39,6 +39,11 @@ y verifican que el usuario pertenezca al viaje. El envío valida también el
 destinatario, el rol y que el viaje esté activo. El cliente envía el token de
 sesión mediante `Authorization: Bearer`.
 
+Con `ids_lectura`, `GET /api/chat/get_messages.php` devuelve en `lecturas`
+los identificadores y fechas de lectura de hasta 100 mensajes enviados por el
+participante. La consulta habitual con `marcar_leidos=1` confirma los mensajes
+recibidos pendientes aunque no haya mensajes nuevos en la respuesta.
+
 La publicación en Git no activa estas rutas en producción. El procedimiento
 de despliegue debe actualizar el mapa de Nginx desde `public-api.map`.
 

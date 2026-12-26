@@ -66,6 +66,53 @@ try {
     $database = new Database();
     $db = $database->getConnection();
     $participant = ChatAccess::requireParticipant($db, (int)$solicitudId, $usuarioId);
+
+    // Las lecturas consultan solo mensajes enviados por el participante autenticado.
+    if (isset($_GET['ids_lectura'])) {
+        $rawIds = $_GET['ids_lectura'];
+        $parts = is_string($rawIds) ? explode(',', $rawIds) : [];
+        $ids = [];
+        if (!$parts || count($parts) > 100) {
+            http_response_code(400);
+            echo json_encode(['success' => false, 'message' => 'IDs de lectura inválidos.']);
+            exit();
+        }
+        foreach ($parts as $part) {
+            $id = filter_var($part, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if ($id === false) {
+                http_response_code(400);
+                echo json_encode(['success' => false, 'message' => 'IDs de lectura inválidos.']);
+                exit();
+            }
+            $ids[] = $id;
+        }
+        $ids = array_values(array_unique($ids));
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $stmt = $db->prepare("
+            SELECT id, leido_en FROM mensajes_chat
+            WHERE solicitud_id = ? AND remitente_id = ? AND destinatario_id = ?
+              AND activo = true AND leido = true AND id IN ($placeholders)
+        ");
+        $stmt->execute(array_merge(
+            [$solicitudId, $participant['id'], $participant['other_id']],
+            $ids
+        ));
+        $lecturas = array_map(function ($row) {
+            return ['id' => (int)$row['id'], 'leido_en' => $row['leido_en']];
+        }, $stmt->fetchAll(PDO::FETCH_ASSOC));
+        echo json_encode(['success' => true, 'lecturas' => $lecturas]);
+        exit();
+    }
+
+    // Una consulta sin mensajes nuevos también debe confirmar los pendientes.
+    if ($marcarLeidos) {
+        $stmtUpdate = $db->prepare("
+            UPDATE mensajes_chat
+            SET leido = true, leido_en = CURRENT_TIMESTAMP
+            WHERE solicitud_id = ? AND destinatario_id = ? AND leido = false
+        ");
+        $stmtUpdate->execute([$solicitudId, $participant['id']]);
+    }
     
     // Construir query base
     $sql = "
@@ -105,18 +152,6 @@ try {
     $stmt->execute($params);
     $mensajes = $stmt->fetchAll(PDO::FETCH_ASSOC);
     
-    // Marcar mensajes como leídos (solo cuando el cliente lo solicita explícitamente)
-    if ($marcarLeidos && count($mensajes) > 0) {
-        $stmtUpdate = $db->prepare("
-            UPDATE mensajes_chat 
-            SET leido = true, leido_en = CURRENT_TIMESTAMP
-            WHERE solicitud_id = ? 
-            AND destinatario_id = ? 
-            AND leido = false
-        ");
-        $stmtUpdate->execute([$solicitudId, $usuarioId]);
-    }
-    
     // Formatear respuesta
     $mensajesFormateados = array_map(function($m) {
         return [
@@ -127,7 +162,7 @@ try {
             'tipo_remitente' => $m['tipo_remitente'],
             'mensaje' => $m['mensaje'],
             'tipo_mensaje' => $m['tipo_mensaje'],
-            'leido' => (bool) $m['leido'],
+            'leido' => in_array($m['leido'], [true, 1, '1', 't', 'true'], true),
             'leido_en' => $m['leido_en'],
             'fecha_creacion' => $m['fecha_creacion'],
             'remitente' => [

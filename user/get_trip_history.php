@@ -106,84 +106,64 @@ try {
     $totalRecords = $countStmt->fetch(PDO::FETCH_ASSOC)['total'];
     $totalPages = ceil($totalRecords / $limit);
     
-    // El resumen y las calificaciones pueden faltar en instalaciones anteriores.
-    $tables = $conn->query("SELECT
-        CASE WHEN to_regclass('public.viaje_resumen_tracking') IS NOT NULL THEN 1 ELSE 0 END AS tracking,
-        CASE WHEN to_regclass('public.calificaciones') IS NOT NULL THEN 1 ELSE 0 END AS ratings
-    ")->fetch(PDO::FETCH_ASSOC);
-    $trackingJoin = (int)$tables['tracking'] === 1
-        ? "LEFT JOIN LATERAL (
-            SELECT to_jsonb(v) AS datos FROM viaje_resumen_tracking v
-            WHERE v.solicitud_id = ss.id LIMIT 1
-          ) vrt ON TRUE"
-        : "LEFT JOIN LATERAL (SELECT '{}'::jsonb AS datos) vrt ON TRUE";
-    $ratingJoin = (int)$tables['ratings'] === 1
-        ? "LEFT JOIN LATERAL (
-            SELECT to_jsonb(c) AS datos FROM calificaciones c
-            WHERE c.solicitud_id = ss.id
-              AND COALESCE(to_jsonb(c)->>'usuario_calificador_id', to_jsonb(c)->>'calificador_id') = CAST(ss.cliente_id AS TEXT)
-            ORDER BY c.id DESC LIMIT 1
-          ) cal ON TRUE"
-        : "LEFT JOIN LATERAL (SELECT '{}'::jsonb AS datos) cal ON TRUE";
-
-    // Los campos opcionales se leen desde JSON para admitir ambos esquemas.
+    // Query principal con JOIN a tracking para DESGLOSE COMPLETO
     $query = "
         SELECT
             ss.id,
-            COALESCE(ss.tipo_servicio, 'transporte') AS tipo_servicio,
+            COALESCE(ss.tipo_servicio, 'transporte') as tipo_servicio,
             ss.tipo_vehiculo,
             ss.estado,
-            COALESCE(ss.direccion_recogida, '') AS origen,
-            COALESCE(ss.direccion_destino, '') AS destino,
+            COALESCE(ss.direccion_recogida, '') as origen,
+            COALESCE(ss.direccion_destino, '') as destino,
             ss.distancia_estimada,
             ss.tiempo_estimado,
-            COALESCE(NULLIF(vrt.datos->>'distancia_real_km', '')::numeric, ss.distancia_recorrida, ss.distancia_estimada) AS distancia_real,
-            COALESCE(NULLIF(vrt.datos->>'tiempo_real_minutos', '')::numeric, ss.tiempo_transcurrido, ss.tiempo_estimado) AS tiempo_real,
-            COALESCE(ss.precio_estimado, 0) AS precio_estimado,
-            COALESCE(NULLIF(vrt.datos->>'precio_final_aplicado', '')::numeric, ss.precio_final, ss.precio_estimado, 0) AS precio_final,
-            COALESCE(to_jsonb(ss)->>'metodo_pago', 'efectivo') AS metodo_pago,
-            COALESCE(NULLIF(to_jsonb(ss)->>'pago_confirmado', '')::boolean, FALSE) AS pago_confirmado,
-            COALESCE(ss.solicitado_en, ss.fecha_creacion) AS fecha_solicitud,
-            to_jsonb(ss)->>'completado_en' AS fecha_completado,
-            to_jsonb(ss)->>'aceptado_en' AS fecha_aceptado,
-            to_jsonb(ss)->'desglose_precio' AS desglose_precio,
-            NULLIF(vrt.datos->>'tarifa_base', '')::numeric AS tarifa_base,
-            NULLIF(vrt.datos->>'precio_distancia', '')::numeric AS precio_distancia,
-            NULLIF(vrt.datos->>'precio_tiempo', '')::numeric AS precio_tiempo,
-            NULLIF(vrt.datos->>'recargo_nocturno', '')::numeric AS recargo_nocturno,
-            NULLIF(vrt.datos->>'recargo_hora_pico', '')::numeric AS recargo_hora_pico,
-            NULLIF(vrt.datos->>'recargo_festivo', '')::numeric AS recargo_festivo,
-            NULLIF(vrt.datos->>'recargo_espera', '')::numeric AS recargo_espera,
-            NULLIF(vrt.datos->>'tiempo_espera_min', '')::numeric AS tiempo_espera_min,
-            COALESCE(ac.conductor_id, ss.conductor_id) AS conductor_id,
-            u.nombre AS conductor_nombre,
-            u.apellido AS conductor_apellido,
-            u.foto_perfil AS conductor_foto,
-            u.telefono AS conductor_telefono,
-            u.email AS conductor_email,
-            COALESCE(dc.calificacion_promedio, 0) AS calificacion_conductor,
-            COALESCE(dc.vehiculo_placa, '') AS conductor_placa,
-            COALESCE(dc.vehiculo_marca, '') AS conductor_marca,
-            COALESCE(dc.vehiculo_modelo, '') AS conductor_modelo,
-            COALESCE(dc.vehiculo_color, '') AS conductor_color,
-            NULLIF(cal.datos->>'calificacion', '')::integer AS calificacion_dada,
-            COALESCE(cal.datos->>'comentarios', cal.datos->>'comentario') AS comentario_dado
+            -- Usar datos reales del tracking
+            COALESCE(vrt.distancia_real_km, ss.distancia_recorrida, ss.distancia_estimada) as distancia_real,
+            COALESCE(vrt.tiempo_real_minutos, ss.tiempo_transcurrido, ss.tiempo_estimado) as tiempo_real,
+            COALESCE(ss.precio_estimado, 0) as precio_estimado,
+            COALESCE(vrt.precio_final_aplicado, ss.precio_final, ss.precio_estimado, 0) as precio_final,
+            COALESCE(ss.metodo_pago, 'efectivo') as metodo_pago,
+            COALESCE(ss.pago_confirmado, false) as pago_confirmado,
+            COALESCE(ss.solicitado_en, ss.fecha_creacion) as fecha_solicitud,
+            ss.completado_en as fecha_completado,
+            ss.aceptado_en as fecha_aceptado,
+            -- Campo JSON con desglose
+            ss.desglose_precio,
+            -- Desglose del tracking
+            vrt.tarifa_base,
+            vrt.precio_distancia,
+            vrt.precio_tiempo,
+            vrt.recargo_nocturno,
+            vrt.recargo_hora_pico,
+            vrt.recargo_festivo,
+            vrt.recargo_espera,
+            vrt.tiempo_espera_min,
+            -- Conductor
+            ac.conductor_id,
+            u.nombre as conductor_nombre,
+            u.apellido as conductor_apellido,
+            u.foto_perfil as conductor_foto,
+            u.telefono as conductor_telefono,
+            u.email as conductor_email,
+            COALESCE(dc.calificacion_promedio, 0) as calificacion_conductor,
+            COALESCE(dc.vehiculo_placa, '') as conductor_placa,
+            COALESCE(dc.vehiculo_marca, '') as conductor_marca,
+            COALESCE(dc.vehiculo_modelo, '') as conductor_modelo,
+            COALESCE(dc.vehiculo_color, '') as conductor_color,
+            -- Calificación dada
+            cal.calificacion as calificacion_dada,
+            cal.comentarios as comentario_dado
         FROM solicitudes_servicio ss
-        $trackingJoin
-        LEFT JOIN LATERAL (
-            SELECT a.conductor_id FROM asignaciones_conductor a
-            WHERE a.solicitud_id = ss.id
-              AND a.estado IN ('asignado', 'llegado', 'en_curso', 'aceptada', 'completada', 'completado')
-            ORDER BY a.asignado_en DESC NULLS LAST, a.id DESC LIMIT 1
-        ) ac ON TRUE
-        LEFT JOIN detalles_conductor dc ON dc.usuario_id = COALESCE(ac.conductor_id, ss.conductor_id)
-        LEFT JOIN usuarios u ON u.id = COALESCE(ac.conductor_id, ss.conductor_id)
-        $ratingJoin
+        LEFT JOIN viaje_resumen_tracking vrt ON ss.id = vrt.solicitud_id
+        LEFT JOIN asignaciones_conductor ac ON ss.id = ac.solicitud_id AND ac.estado IN ('aceptada', 'completada', 'completado')
+        LEFT JOIN detalles_conductor dc ON ac.conductor_id = dc.usuario_id
+        LEFT JOIN usuarios u ON ac.conductor_id = u.id
+        LEFT JOIN calificaciones cal ON cal.solicitud_id = ss.id AND cal.usuario_calificador_id = ss.cliente_id
         $whereClause
-        ORDER BY COALESCE(ss.solicitado_en, ss.fecha_creacion) DESC, ss.id DESC
+        ORDER BY COALESCE(ss.solicitado_en, ss.fecha_creacion) DESC
         LIMIT :limit OFFSET :offset
     ";
-
+    
     $stmt = $conn->prepare($query);
     foreach ($params as $key => $value) {
         $stmt->bindValue($key, $value);
@@ -290,11 +270,10 @@ try {
     ]);
     
 } catch (Exception $e) {
-    error_log('[Historial cliente] ' . $e->getMessage());
     http_response_code(500);
     echo json_encode([
         'success' => false,
-        'error' => 'No pudimos obtener el historial de viajes.'
+        'error' => 'Error del servidor: ' . $e->getMessage()
     ]);
 }
 ?>

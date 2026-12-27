@@ -102,6 +102,14 @@ el directorio del backend. La cola cifra el contenido, limita los reintentos y
 elimina el contenido al terminar. Los registros de entrega se conservan hasta
 30 días. Conserva la clave mientras existan mensajes pendientes.
 
+Los límites de los códigos de verificación usan las tablas
+`email_rate_limits` y `email_ip_blocks`, creadas por la migración
+`080_email_rate_limits.sql`. El endpoint solo consulta y actualiza esas tablas;
+la cuenta de base de datos de la aplicación no necesita crear tablas durante
+una solicitud. Si el endpoint responde 500, el registro `[email-service]`
+incluye el tipo de excepción y, cuando existe, su código SQLSTATE, sin guardar
+el correo ni el código OTP.
+
 Los envíos usan claves de idempotencia y reintentan errores de red, límites de
 solicitudes y errores del servidor. La ventana de deduplicación de Brevo es
 limitada. Los errores permanentes se registran sin contenido del mensaje. El

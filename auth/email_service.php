@@ -30,6 +30,8 @@ try {
 
     sendJsonResponse(true, 'Correo enviado correctamente.');
 } catch (Throwable $e) {
-    error_log('[email-service] error ' . get_class($e));
+    $errorCode = (string) $e->getCode();
+    $safeCode = preg_match('/^[0-9A-Z]{5}$/i', $errorCode) === 1 ? strtoupper($errorCode) : 'unavailable';
+    error_log('[email-service] error type=' . get_class($e) . ' code=' . $safeCode);
     sendJsonResponse(false, 'No se pudo enviar el correo en este momento. Intenta más tarde.', [], 500, 'EMAIL_SEND_FAILED');
 }

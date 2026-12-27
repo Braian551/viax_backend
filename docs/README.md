@@ -67,7 +67,7 @@ backend/
 - `GET /auth/profile.php` - Obtener perfil
 - `POST /auth/profile_update.php` - Actualizar perfil/ubicación
 - `POST /auth/check_user.php` - Verificar existencia
-- `POST /auth/email_service.php` - Enviar código por email
+- `POST /auth/email_service.php` - Enviar código por email con Brevo; publicado como `/api/auth/email_service.php` en el mapa público
 - `POST /auth/verify_code.php` - Verificar código de email
 
 **Base de datos**: Tabla `usuarios`, `direcciones_usuarios`

@@ -21,6 +21,8 @@
 /api/auth/register.php auth/register.php;
 /api/auth/verify_code auth/verify_code.php;
 /api/auth/verify_code.php auth/verify_code.php;
+/api/auth/email_service auth/email_service.php;
+/api/auth/email_service.php auth/email_service.php;
 /api/company/colombia_banks company/colombia_banks.php;
 /api/company/colombia_banks.php company/colombia_banks.php;
 /api/conductor/vehicle_catalog conductor/vehicle_catalog.php;
